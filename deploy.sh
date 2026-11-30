@@ -133,6 +133,13 @@ echo "🗄️ Running database migrations..."
 $PHP_BIN artisan migrate --force
 echo ""
 
+# Step 4b: Sentry release marker. config/sentry.php reads .sentry-release
+# (trackflow@<short sha>) when SENTRY_RELEASE is empty, so backend events are
+# tagged with the deployed commit once caches are cleared and workers reload.
+echo "🏷️ Writing Sentry release marker..."
+bash "$SCRIPT_DIR/scripts/sentry-release.sh" write || true
+echo ""
+
 # Step 5: Clear framework caches
 echo "🧹 Clearing framework caches..."
 $PHP_BIN artisan optimize:clear
@@ -221,6 +228,15 @@ if command -v supervisorctl >/dev/null 2>&1; then
         echo "⚠️  Scheduler program '${SCHEDULER_PROGRAM}' not configured in supervisor."
         echo "   Skipping scheduler restart (scheduler may not be installed yet)."
     else
+# Step 6b: Sentry release + deploy. Token comes from .env (SENTRY_AUTH_TOKEN).
+# A failure is reported loudly but does not abort: the app is already live.
+echo "🛰️ Recording Sentry release..."
+SENTRY_DEPLOY_ENV="${SENTRY_ENVIRONMENT:-$(read_env_value SENTRY_ENVIRONMENT)}"
+SENTRY_DEPLOY_ENV="${SENTRY_DEPLOY_ENV:-$(read_env_value APP_ENV)}"
+bash "$SCRIPT_DIR/scripts/sentry-release.sh" release "${SENTRY_DEPLOY_ENV:-$DEPLOYMENT_ENV}" \
+    || echo "❌ Sentry release step failed (see above); deploy itself succeeded."
+echo ""
+
         sudo supervisorctl restart "${SCHEDULER_PROGRAM}:*"
     fi
 else

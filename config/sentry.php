@@ -20,7 +20,8 @@ return [
 
     // The release version of your application
     // Example with dynamic git hash: trim(exec('git --git-dir ' . base_path('.git') . ' log --pretty="%h" -n1 HEAD'))
-    'release' => env('SENTRY_RELEASE'),
+    // SENTRY_RELEASE wins; otherwise deploy.sh writes .sentry-release (trackflow@<short sha>) on the server.
+    'release' => env('SENTRY_RELEASE') ?: (is_file(base_path('.sentry-release')) ? trim((string) file_get_contents(base_path('.sentry-release'))) : null),
 
     // When left empty or `null` the Laravel environment will be used (usually discovered from `APP_ENV` in your `.env`)
     'environment' => env('SENTRY_ENVIRONMENT', env('APP_ENV', 'production')),
