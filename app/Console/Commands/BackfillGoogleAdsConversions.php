@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Console\Commands;
 
 use App\Actions\GoogleAds\MarkGoogleAdsAccessRevoked;
+use App\Actions\Tracking\ResolveGoogleAdsConversionTime;
 use App\Data\PartialFailure;
 use App\Data\TrackingEventData;
 use App\Enums\Platform;
@@ -116,7 +117,10 @@ final class BackfillGoogleAdsConversions extends Command
                 try {
                     $success = $client->uploadConversion(
                         $credentials,
-                        $this->toData($event, $integration->user->name),
+                        ResolveGoogleAdsConversionTime::make()->handle(
+                            $this->toData($event, $integration->user->name),
+                            (int) $integration->user_id,
+                        ),
                         $mapping,
                     );
                     $failure = $success ? null : $client->partialFailure();

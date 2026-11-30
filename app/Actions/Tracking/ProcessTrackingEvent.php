@@ -236,9 +236,12 @@ final class ProcessTrackingEvent
         try {
             $platform = $this->resolver->resolve($integration->platform);
             // Recover a click id lost after the landing page, for the Meta payload only.
-            $payload = $integration->platform === Platform::Meta
-                ? ResolveMetaFbc::make()->handle($data, (int) $integration->user_id)
-                : $data;
+            // Keep the Google Ads conversion time from preceding the ad click (slow browser clock).
+            $payload = match ($integration->platform) {
+                Platform::Meta => ResolveMetaFbc::make()->handle($data, (int) $integration->user_id),
+                Platform::GoogleAds => ResolveGoogleAdsConversionTime::make()->handle($data, (int) $integration->user_id),
+                default => $data,
+            };
             $success = $platform->uploadConversion($credentials, $payload, $mapping);
 
             $failure = ! $success && $platform instanceof ReportsPartialFailure ? $platform->partialFailure() : null;

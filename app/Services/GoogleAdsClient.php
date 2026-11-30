@@ -396,6 +396,8 @@ final class GoogleAdsClient implements ConversionPlatformContract, ReportsPartia
         $conversionTime = $this->clampConversionTime($data->occurredAt, $now);
 
         // Only a time ahead of our own clock is clamped (and logged as clock skew); a past time is sent as is.
+        // Callers raise a time from a slow browser clock to the gclid's first receipt beforehand
+        // (ResolveGoogleAdsConversionTime), so it cannot precede the ad click.
         if ($data->occurredAt->getTimestamp() > $now->getTimestamp()) {
             // Browser clocks can run ahead of Google's; the stored event time is left untouched.
             Log::warning('google_ads.conversion_time_clamped', [

@@ -130,6 +130,30 @@ final class TrackingEventData extends Data
     }
 
     /**
+     * Copy of this event with a different occurred time (Google Ads conversion time floor only).
+     */
+    public function withOccurredAt(DateTimeImmutable $occurredAt): self
+    {
+        return new self(
+            shopDomain: $this->shopDomain,
+            event: $this->event,
+            value: $this->value,
+            currency: $this->currency,
+            transactionId: $this->transactionId,
+            gclid: $this->gclid,
+            fbp: $this->fbp,
+            fbc: $this->fbc,
+            ttclid: $this->ttclid,
+            gaClientId: $this->gaClientId,
+            ip: $this->ip,
+            userAgent: $this->userAgent,
+            idempotencyKey: $this->idempotencyKey,
+            occurredAt: $occurredAt,
+            eventSourceUrl: $this->eventSourceUrl,
+        );
+    }
+
+    /**
      * Reduce a URL to `https://host[:port]/path`; null when it is not a plain https URL.
      *
      * Query string, fragment and credentials are always dropped (they can carry tokens or
