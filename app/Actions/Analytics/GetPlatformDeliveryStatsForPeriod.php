@@ -7,6 +7,7 @@ namespace App\Actions\Analytics;
 use App\Enums\TrackingEventType;
 use App\Models\PlatformDelivery;
 use App\Models\User;
+use App\Support\Analytics\ShopPeriod;
 use Carbon\CarbonImmutable;
 use Lorisleiva\Actions\Concerns\AsObject;
 
@@ -53,12 +54,23 @@ final class GetPlatformDeliveryStatsForPeriod
      */
     public function handle(User $shop, CarbonImmutable $start, CarbonImmutable $end, string $platform): array
     {
-        /** @var array<string, array{attempted: int, delivered: int, failed: int, pending: int, other_account: int, expired: int}> $rawStats */
-        $rawStats = PlatformDelivery::query()
-            ->join('tracking_events', 'tracking_events.id', '=', 'platform_deliveries.tracking_event_id')
-            ->where('tracking_events.user_id', '=', $shop->getKey())
-            ->where('platform_deliveries.platform', '=', $platform)
-            ->whereBetween('tracking_events.occurred_at', [$start, $end])
+        return $this->forPlatforms($shop, $start, $end, [$platform])[$platform];
+    }
+
+    /**
+     * Same as handle() for several platforms, reading the period once instead of once per platform.
+     *
+     * @param  list<string>  $platforms
+     * @return array<string, list<PlatformDeliveryStat>>
+     */
+    public function forPlatforms(User $shop, CarbonImmutable $start, CarbonImmutable $end, array $platforms): array
+    {
+        /** @var array<string, array<string, array{attempted: int, delivered: int, failed: int, pending: int, other_account: int, expired: int}>> $rawStats */
+        $rawStats = [];
+
+        $rows = ShopPeriod::deliveries($shop, $start, $end)
+            ->whereIn('platform_deliveries.platform', $platforms)
+            ->selectRaw('platform_deliveries.platform as platform')
             ->selectRaw('tracking_events.event as event')
             ->selectRaw('COUNT(*) as attempted')
             ->selectRaw("SUM(CASE WHEN platform_deliveries.status = 'delivered' THEN 1 ELSE 0 END) as delivered")
@@ -66,46 +78,51 @@ final class GetPlatformDeliveryStatsForPeriod
             ->selectRaw("SUM(CASE WHEN platform_deliveries.status = 'queued' THEN 1 ELSE 0 END) as pending")
             ->selectRaw("SUM(CASE WHEN platform_deliveries.status = 'other_account' THEN 1 ELSE 0 END) as other_account")
             ->selectRaw("SUM(CASE WHEN platform_deliveries.status = 'expired' THEN 1 ELSE 0 END) as expired")
-            ->groupBy('tracking_events.event')
-            ->get()
-            ->keyBy('event')
-            ->map(fn (mixed $row): array => [
+            ->groupBy('platform_deliveries.platform', 'tracking_events.event')
+            ->toBase()
+            ->get();
+
+        foreach ($rows as $row) {
+            $rawStats[(string) $row->platform][(string) $row->event] = [
                 'attempted' => (int) $row->attempted,
                 'delivered' => (int) $row->delivered,
                 'failed' => (int) $row->failed,
                 'pending' => (int) $row->pending,
                 'other_account' => (int) $row->other_account,
                 'expired' => (int) $row->expired,
-            ])
-            ->all();
+            ];
+        }
 
-        /** @var array<string, array{body: string, status: 'failed'|'expired'}> $lastErrors */
-        $lastErrors = $this->latestErrorsByEvent($shop, $start, $end, $platform);
+        $lastErrors = $this->latestErrorsByEvent($shop, $start, $end, $platforms);
 
         $result = [];
 
-        foreach (TrackingEventType::cases() as $type) {
-            $stats = $rawStats[$type->value] ?? [
-                'attempted' => 0,
-                'delivered' => 0,
-                'failed' => 0,
-                'pending' => 0,
-                'other_account' => 0,
-                'expired' => 0,
-            ];
+        foreach ($platforms as $platform) {
+            $result[$platform] = [];
 
-            $result[] = [
-                'event' => $type->value,
-                'label' => $type->label(),
-                'attempted' => $stats['attempted'],
-                'delivered' => $stats['delivered'],
-                'failed' => $stats['failed'],
-                'pending' => $stats['pending'],
-                'other_account' => $stats['other_account'],
-                'expired' => $stats['expired'],
-                'last_error' => $lastErrors[$type->value]['body'] ?? null,
-                'last_error_status' => $lastErrors[$type->value]['status'] ?? null,
-            ];
+            foreach (TrackingEventType::cases() as $type) {
+                $stats = $rawStats[$platform][$type->value] ?? [
+                    'attempted' => 0,
+                    'delivered' => 0,
+                    'failed' => 0,
+                    'pending' => 0,
+                    'other_account' => 0,
+                    'expired' => 0,
+                ];
+
+                $result[$platform][] = [
+                    'event' => $type->value,
+                    'label' => $type->label(),
+                    'attempted' => $stats['attempted'],
+                    'delivered' => $stats['delivered'],
+                    'failed' => $stats['failed'],
+                    'pending' => $stats['pending'],
+                    'other_account' => $stats['other_account'],
+                    'expired' => $stats['expired'],
+                    'last_error' => $lastErrors[$platform][$type->value]['body'] ?? null,
+                    'last_error_status' => $lastErrors[$platform][$type->value]['status'] ?? null,
+                ];
+            }
         }
 
         return $result;
@@ -118,11 +135,8 @@ final class GetPlatformDeliveryStatsForPeriod
      */
     public function otherAccountShare(User $shop, CarbonImmutable $start, CarbonImmutable $end, string $platform): array
     {
-        $row = PlatformDelivery::query()
-            ->join('tracking_events', 'tracking_events.id', '=', 'platform_deliveries.tracking_event_id')
-            ->where('tracking_events.user_id', '=', $shop->getKey())
+        $row = ShopPeriod::deliveries($shop, $start, $end)
             ->where('platform_deliveries.platform', '=', $platform)
-            ->whereBetween('tracking_events.occurred_at', [$start, $end])
             ->selectRaw('COUNT(*) as attempted')
             ->selectRaw("SUM(CASE WHEN platform_deliveries.status = 'other_account' THEN 1 ELSE 0 END) as other_account")
             ->first();
@@ -138,39 +152,45 @@ final class GetPlatformDeliveryStatsForPeriod
      * partial_failure row falls back to its latest expired row (status 'expired'), so an
      * expired row never hides a real failure.
      *
-     * @return array<string, array{body: string, status: 'failed'|'expired'}>
+     * @param  list<string>  $platforms
+     * @return array<string, array<string, array{body: string, status: 'failed'|'expired'}>> per platform, then event
      */
-    private function latestErrorsByEvent(User $shop, CarbonImmutable $start, CarbonImmutable $end, string $platform): array
+    private function latestErrorsByEvent(User $shop, CarbonImmutable $start, CarbonImmutable $end, array $platforms): array
     {
+        // One pass over the period for both kinds: the newest failed and the newest expired id per platform and event.
+        $latest = ShopPeriod::deliveries($shop, $start, $end)
+            ->whereIn('platform_deliveries.platform', $platforms)
+            ->whereIn('platform_deliveries.status', ['failed', 'partial_failure', 'expired'])
+            ->whereNotNull('platform_deliveries.response_body')
+            ->selectRaw('platform_deliveries.platform as platform')
+            ->selectRaw('tracking_events.event as event')
+            ->selectRaw("MAX(CASE WHEN platform_deliveries.status IN ('failed', 'partial_failure') THEN platform_deliveries.id END) as failed_id")
+            ->selectRaw("MAX(CASE WHEN platform_deliveries.status = 'expired' THEN platform_deliveries.id END) as expired_id")
+            ->groupBy('platform_deliveries.platform', 'tracking_events.event')
+            ->toBase()
+            ->get();
+
+        /** @var list<array{platform: string, event: string, id: int, status: 'failed'|'expired'}> $picked */
+        $picked = [];
+        foreach ($latest as $row) {
+            if ($row->failed_id !== null) {
+                $picked[] = ['platform' => (string) $row->platform, 'event' => (string) $row->event, 'id' => (int) $row->failed_id, 'status' => 'failed'];
+            } elseif ($row->expired_id !== null) {
+                $picked[] = ['platform' => (string) $row->platform, 'event' => (string) $row->event, 'id' => (int) $row->expired_id, 'status' => 'expired'];
+            }
+        }
+
+        if ($picked === []) {
+            return [];
+        }
+
+        $bodies = PlatformDelivery::query()
+            ->whereIn('id', array_column($picked, 'id'))
+            ->pluck('response_body', 'id');
+
         $result = [];
-
-        foreach ([['failed', ['failed', 'partial_failure']], ['expired', ['expired']]] as [$label, $statuses]) {
-            $latestIds = PlatformDelivery::query()
-                ->join('tracking_events', 'tracking_events.id', '=', 'platform_deliveries.tracking_event_id')
-                ->where('tracking_events.user_id', '=', $shop->getKey())
-                ->where('platform_deliveries.platform', '=', $platform)
-                ->whereIn('platform_deliveries.status', $statuses)
-                ->whereBetween('tracking_events.occurred_at', [$start, $end])
-                ->whereNotNull('platform_deliveries.response_body')
-                ->selectRaw('tracking_events.event as event')
-                ->selectRaw('MAX(platform_deliveries.id) as id')
-                ->groupBy('tracking_events.event')
-                ->pluck('id', 'event');
-
-            if ($latestIds->isEmpty()) {
-                continue;
-            }
-
-            $bodies = PlatformDelivery::query()
-                ->join('tracking_events', 'tracking_events.id', '=', 'platform_deliveries.tracking_event_id')
-                ->whereIn('platform_deliveries.id', $latestIds->values())
-                ->select(['tracking_events.event as event', 'platform_deliveries.response_body as response_body'])
-                ->get()
-                ->pluck('response_body', 'event');
-
-            foreach ($bodies as $event => $body) {
-                $result[(string) $event] ??= ['body' => (string) $body, 'status' => $label];
-            }
+        foreach ($picked as $pick) {
+            $result[$pick['platform']][$pick['event']] = ['body' => (string) $bodies[$pick['id']], 'status' => $pick['status']];
         }
 
         return $result;

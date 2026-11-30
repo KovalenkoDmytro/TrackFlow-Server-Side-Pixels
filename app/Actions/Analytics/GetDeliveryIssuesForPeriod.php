@@ -11,6 +11,7 @@ use App\Models\User;
 use App\Support\Analytics\DeliveryErrorCode;
 use App\Support\Analytics\FailureCutoffs;
 use App\Support\Analytics\HealthScore;
+use App\Support\Analytics\ShopPeriod;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;
@@ -58,9 +59,18 @@ final class GetDeliveryIssuesForPeriod
 
         $cutoffs ??= FailureCutoffs::forShop($shop);
 
-        $rows = $this->failedRows($shop, $start, $end, $platforms)
+        // Pick the newest ids from the indexes first, then read the wide columns
+        // (response_body) for those rows only instead of for every failure in the period.
+        $ids = $this->failedRows($shop, $start, $end, $platforms)
             ->orderByDesc('platform_deliveries.id')
             ->limit(self::MAX_ROWS)
+            ->pluck('platform_deliveries.id')
+            ->all();
+
+        $rows = PlatformDelivery::query()
+            ->join('tracking_events', 'tracking_events.id', '=', 'platform_deliveries.tracking_event_id')
+            ->whereIn('platform_deliveries.id', $ids)
+            ->orderByDesc('platform_deliveries.id')
             ->get([
                 'platform_deliveries.platform as platform',
                 'tracking_events.event as event',
@@ -181,12 +191,9 @@ final class GetDeliveryIssuesForPeriod
      */
     private function failedRows(User $shop, CarbonImmutable $start, CarbonImmutable $end, array $platforms): Builder
     {
-        return PlatformDelivery::query()
-            ->join('tracking_events', 'tracking_events.id', '=', 'platform_deliveries.tracking_event_id')
-            ->where('tracking_events.user_id', '=', $shop->getKey())
+        return ShopPeriod::deliveries($shop, $start, $end)
             ->whereIn('platform_deliveries.platform', $platforms)
-            ->whereIn('platform_deliveries.status', ['failed', 'partial_failure'])
-            ->whereBetween('tracking_events.occurred_at', [$start, $end]);
+            ->whereIn('platform_deliveries.status', ['failed', 'partial_failure']);
     }
 
     /**

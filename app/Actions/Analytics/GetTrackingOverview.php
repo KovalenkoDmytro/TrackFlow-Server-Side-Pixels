@@ -5,12 +5,12 @@ declare(strict_types=1);
 namespace App\Actions\Analytics;
 
 use App\Enums\Platform;
-use App\Models\PlatformDelivery;
 use App\Models\TrackingEvent;
 use App\Models\User;
 use App\Support\Analytics\DeliveryRate;
 use App\Support\Analytics\FailureCutoffs;
 use App\Support\Analytics\HealthScore;
+use App\Support\Analytics\ShopPeriod;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Carbon;
 use Lorisleiva\Actions\Concerns\AsObject;
@@ -53,21 +53,17 @@ final class GetTrackingOverview
             $dates[] = $day->toDateString();
         }
 
-        $eventsByDay = TrackingEvent::query()
-            ->where('user_id', '=', $shop->getKey())
-            ->whereBetween('occurred_at', [$start, $end])
+        $eventsByDay = ShopPeriod::events($shop, $start, $end)
             ->selectRaw('DATE(occurred_at) as day')
             ->selectRaw('COUNT(*) as total')
             ->selectRaw("SUM(CASE WHEN event = 'purchase' THEN 1 ELSE 0 END) as purchases")
+            ->selectRaw('SUM(CASE WHEN ga_client_id IS NOT NULL THEN 1 ELSE 0 END) as ga4')
             ->groupByRaw('DATE(occurred_at)')
             ->get()
             ->keyBy(fn ($row): string => substr((string) $row->getAttribute('day'), 0, 10));
 
-        $deliveriesByDay = PlatformDelivery::query()
-            ->join('tracking_events', 'tracking_events.id', '=', 'platform_deliveries.tracking_event_id')
-            ->where('tracking_events.user_id', '=', $shop->getKey())
+        $deliveriesByDay = ShopPeriod::deliveries($shop, $start, $end)
             ->whereIn('platform_deliveries.platform', self::DELIVERY_PLATFORMS)
-            ->whereBetween('tracking_events.occurred_at', [$start, $end])
             ->selectRaw('DATE(tracking_events.occurred_at) as day')
             ->selectRaw('COUNT(*) as attempted')
             ->selectRaw("SUM(CASE WHEN platform_deliveries.status = 'delivered' THEN 1 ELSE 0 END) as delivered")
@@ -103,8 +99,10 @@ final class GetTrackingOverview
         $sum = ['attempted' => 0, 'delivered' => 0, 'failed' => 0, 'pending' => 0, 'other_account' => 0, 'expired' => 0];
         $resolvedFailedTotal = 0;
 
+        $statsByPlatform = $this->deliveryStats->forPlatforms($shop, $start, $end, self::DELIVERY_PLATFORMS);
+
         foreach (self::DELIVERY_PLATFORMS as $platform) {
-            $stats = $this->deliveryStats->handle($shop, $start, $end, $platform);
+            $stats = $statsByPlatform[$platform];
             $totals = ['attempted' => 0, 'delivered' => 0, 'failed' => 0, 'pending' => 0, 'other_account' => 0, 'expired' => 0];
             foreach ($stats as $stat) {
                 foreach (array_keys($totals) as $key) {
@@ -133,11 +131,8 @@ final class GetTrackingOverview
 
         $platforms[Platform::GoogleAnalytics4->value] = [
             'connected' => in_array(Platform::GoogleAnalytics4->value, $connected, true),
-            'events' => TrackingEvent::query()
-                ->where('user_id', '=', $shop->getKey())
-                ->whereBetween('occurred_at', [$start, $end])
-                ->whereNotNull('ga_client_id')
-                ->count(),
+            // Counted by the daily query above (same events, no second scan).
+            'events' => (int) $eventsByDay->sum(fn ($row): int => (int) $row->getAttribute('ga4')),
         ];
         $platforms[Platform::TikTok->value] = ['connected' => false, 'coming_soon' => true];
 
