@@ -8,6 +8,7 @@ use App\Models\ConversionActionMapping;
 use App\Models\PlatformIntegration;
 use App\Models\User;
 use App\Services\GoogleAdsClient;
+use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Http;
@@ -68,6 +69,87 @@ it('repairs mappings from existing Google Ads conversion actions without creatin
     Http::assertSentCount(18); // List OAuth/search + OAuth/mutate for each of 8 missing actions.
     Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/conversionActions:mutate')
         && $request->data()['operations'][0]['create']['name'] === 'TF - purchase');
+});
+
+it('marks only Purchase as primary for goal', function (string $event, bool $primary): void {
+    expect(GoogleAdsClient::isPrimaryForGoal($event))->toBe($primary);
+})->with([
+    ['purchase', true],
+    ['view_item', false],
+    ['view_cart', false],
+    ['add_to_cart', false],
+    ['remove_from_cart', false],
+    ['begin_checkout', false],
+    ['add_shipping_info', false],
+    ['add_payment_info', false],
+    ['search', false],
+    ['page_view', false],
+]);
+
+it('creates conversion actions with primary_for_goal set explicitly per event', function (string $event, string $category, bool $primary): void {
+    Http::fake([
+        'https://oauth2.googleapis.com/token' => Http::response(['access_token' => 'access-token']),
+        'https://googleads.googleapis.com/v24/customers/1234567890/conversionActions:mutate' => Http::response([
+            'results' => [['resourceName' => 'customers/1234567890/conversionActions/1']],
+        ]),
+    ]);
+
+    (new GoogleAdsClient)->createConversionAction(
+        ['customer_id' => '123-456-7890', 'oauth' => ['client_id' => 'id', 'client_secret' => 'secret', 'refresh_token' => 'refresh']],
+        $event,
+        $category,
+    );
+
+    Http::assertSent(function ($request) use ($event, $category, $primary): bool {
+        if (! str_ends_with($request->url(), '/conversionActions:mutate')) {
+            return false;
+        }
+        $create = $request->data()['operations'][0]['create'];
+
+        return $create['name'] === "TF - {$event}"
+            && $create['category'] === $category
+            && $create['type'] === 'UPLOAD_CLICKS'
+            && array_key_exists('primary_for_goal', $create)
+            && $create['primary_for_goal'] === $primary;
+    });
+})->with([
+    ['purchase', 'PURCHASE', true],
+    ['view_item', 'PAGE_VIEW', false],
+    ['add_to_cart', 'ADD_TO_CART', false],
+    ['begin_checkout', 'BEGIN_CHECKOUT', false],
+]);
+
+it('creates every missing non-purchase action as secondary during setup', function (): void {
+    Http::fake([
+        'https://oauth2.googleapis.com/token' => Http::response(['access_token' => 'access-token']),
+        'https://googleads.googleapis.com/v24/customers/1234567890/googleAds:search' => Http::response(['results' => []]),
+        'https://googleads.googleapis.com/v24/customers/1234567890/conversionActions:mutate' => Http::response([
+            'results' => [['resourceName' => 'customers/1234567890/conversionActions/1']],
+        ]),
+    ]);
+
+    $shop = User::factory()->create();
+    $integration = PlatformIntegration::query()->create([
+        'user_id' => $shop->getKey(),
+        'platform' => Platform::GoogleAds,
+        'active' => true,
+        'credentials' => json_encode(['customer_id' => '123-456-7890', 'oauth' => ['client_id' => 'id', 'client_secret' => 'secret', 'refresh_token' => 'refresh']]),
+    ]);
+
+    (new GoogleAdsClient)->setupConversionActions($integration);
+
+    $creates = [];
+    Http::assertSent(function ($request) use (&$creates): bool {
+        if (str_ends_with($request->url(), '/conversionActions:mutate')) {
+            $create = $request->data()['operations'][0]['create'];
+            $creates[substr($create['name'], strlen('TF - '))] = $create['primary_for_goal'];
+        }
+
+        return true;
+    });
+
+    expect($creates)->toHaveCount(9)
+        ->and(array_keys(array_filter($creates)))->toBe(['purchase']);
 });
 
 it('uses OAuth and the optional manager ID without a developer token', function (): void {
@@ -157,12 +239,12 @@ describe('conversion time clamp', function (): void {
 
     afterEach(fn () => Carbon::setTestNow());
 
-    it('clamps a future event time to now minus 60 seconds in UTC', function (): void {
+    it('clamps a future event time to now minus 1 second in UTC and logs the skew', function (): void {
         Log::spy();
 
         $sent = uploadAndGetConversionTime(new DateTimeImmutable('2026-10-08 12:02:00+00:00'));
 
-        expect($sent)->toBe('2026-10-08 11:59:00+00:00');
+        expect($sent)->toBe('2026-10-08 11:59:59+00:00');
 
         Log::shouldHaveReceived('warning')->once()->withArgs(function (string $message, array $context): bool {
             return $message === 'google_ads.conversion_time_clamped'
@@ -172,13 +254,32 @@ describe('conversion time clamp', function (): void {
         });
     });
 
-    it('clamps an event time inside the safety margin silently', function (): void {
+    it('clamps an event 1 second in the future to no later than now', function (): void {
+        $sent = uploadAndGetConversionTime(new DateTimeImmutable('2026-10-08 12:00:01+00:00'));
+
+        expect($sent)->toBe('2026-10-08 11:59:59+00:00')
+            ->and(CarbonImmutable::parse($sent)->lessThanOrEqualTo(CarbonImmutable::now()))->toBeTrue();
+    });
+
+    it('uses the configured margin for a future event', function (): void {
+        config(['tracking.google_ads.future_clamp_margin_seconds' => 5]);
+
+        expect(uploadAndGetConversionTime(new DateTimeImmutable('2026-10-08 12:00:30+00:00')))
+            ->toBe('2026-10-08 11:59:55+00:00');
+    });
+
+    it('sends an event 30 seconds in the past unchanged', function (): void {
         Log::spy();
 
         expect(uploadAndGetConversionTime(new DateTimeImmutable('2026-10-08 11:59:30+00:00')))
-            ->toBe('2026-10-08 11:59:00+00:00');
+            ->toBe('2026-10-08 11:59:30+00:00');
 
         Log::shouldNotHaveReceived('warning');
+    });
+
+    it('sends an event 1 second in the past unchanged', function (): void {
+        expect(uploadAndGetConversionTime(new DateTimeImmutable('2026-10-08 11:59:59+00:00')))
+            ->toBe('2026-10-08 11:59:59+00:00');
     });
 
     it('leaves a past event time unchanged and does not log', function (): void {
@@ -190,11 +291,11 @@ describe('conversion time clamp', function (): void {
         Log::shouldNotHaveReceived('warning');
     });
 
-    it('leaves an event time exactly at the boundary unchanged and does not log', function (): void {
+    it('sends an event time equal to now unchanged and does not log', function (): void {
         Log::spy();
 
-        expect(uploadAndGetConversionTime(new DateTimeImmutable('2026-10-08 11:59:00+00:00')))
-            ->toBe('2026-10-08 11:59:00+00:00');
+        expect(uploadAndGetConversionTime(new DateTimeImmutable('2026-10-08 12:00:00+00:00')))
+            ->toBe('2026-10-08 12:00:00+00:00');
 
         Log::shouldNotHaveReceived('warning');
     });
@@ -202,7 +303,7 @@ describe('conversion time clamp', function (): void {
     it('converts a non-UTC offset to the correct UTC instant', function (): void {
         // 07:50 at -05:00 is 12:50 UTC (future) -> clamped; 05:50 at -05:00 is 10:50 UTC (past) -> kept.
         expect(uploadAndGetConversionTime(new DateTimeImmutable('2026-10-08 07:50:00-05:00')))
-            ->toBe('2026-10-08 11:59:00+00:00');
+            ->toBe('2026-10-08 11:59:59+00:00');
         expect(uploadAndGetConversionTime(new DateTimeImmutable('2026-10-08 05:50:00-05:00')))
             ->toBe('2026-10-08 10:50:00+00:00');
     });

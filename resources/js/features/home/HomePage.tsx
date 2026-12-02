@@ -1,68 +1,113 @@
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Alert, Box, Button, Chip, Typography } from '@mui/material';
+import { Alert, Box, Button, Typography } from '@mui/material';
 import { useShopStatus } from './hooks/useShopStatus';
+import { useOverview } from './hooks/useOverview';
+import { useResolveIssue } from './hooks/useResolveIssue';
 import { LoadingState } from '../../components/ui/LoadingState';
+import { PageLayout } from '../../components/ui/PageLayout';
+import { PeriodToggle } from '../../components/ui/PeriodToggle';
+import { MetricTile } from '../../components/ui/MetricTile';
+import { IssueCard } from '../../components/ui/IssueCard';
+import { EmptyState } from '../../components/ui/EmptyState';
 import { PixelStatusCard } from './components/PixelStatusCard';
-import { PlatformCard } from './components/PlatformCard';
+import { HealthScoreCard } from './components/HealthScoreCard';
+import { PlatformsTable } from './components/PlatformsTable';
+import type { OverviewResponse } from '../../types/api';
+import { formatRate } from '../../lib/deliveryRate';
+import { platformLabel } from '../../lib/platforms';
 
-const PLATFORMS = [
-  { key: 'google_ads', label: 'Google Ads', initial: 'G', color: '#4285F4', bg: '#e8f0fe', route: '/settings/google-ads' },
-  { key: 'meta',       label: 'Meta',        initial: 'M', color: '#1877F2', bg: '#e7f3ff', route: '/settings/meta' },
-  { key: 'tiktok',     label: 'TikTok',      initial: 'T', color: '#ffffff', bg: '#010101', route: '/settings/tiktok', comingSoon: true },
-  { key: 'ga4',        label: 'GA4',          initial: 'A', color: '#E37400', bg: '#fff3e0', route: '/settings/ga4' },
-] as const;
+type Days = 7 | 30 | 90;
 
 export function HomePage() {
   const navigate = useNavigate();
-  const { data, isLoading, error } = useShopStatus();
+  const [days, setDays] = useState<Days>(30);
+  const shop = useShopStatus();
+  const overview = useOverview(days);
+  const issueResolution = useResolveIssue();
 
-  if (isLoading) return <LoadingState />;
+  if (shop.isLoading) return <LoadingState />;
+  if (shop.error) return <Alert severity="error">{shop.error.message}</Alert>;
 
-  if (error) {
-    return (
-      <Box sx={{ p: 3 }}>
-        <Alert severity="error">{error.message}</Alert>
-      </Box>
-    );
-  }
+  const integrations = shop.data?.integrations ?? {};
+  const pixelEnabled = Boolean(shop.data?.shop?.pixel_enabled);
+  const data = overview.data;
+  const connectedCount = ['google_ads', 'meta', 'ga4'].filter((k) => integrations[k]).length;
+  const rangeLabel = `last ${days} days`;
 
-  const integrations = data?.integrations ?? {};
-
-  const connectedCount = PLATFORMS.filter((platform) => Boolean(integrations[platform.key])).length;
   return (
-    <Box sx={{ width: '100%', px: { xs: 1.5, sm: 2.5 }, py: { xs: 2.5, sm: 3 } }}>
-      <Box sx={{ display: 'flex', alignItems: { xs: 'flex-start', sm: 'center' }, justifyContent: 'space-between', gap: 2, mb: 3.5 }}>
-        <Box><Typography variant="h4" sx={{ fontSize: { xs: 27, md: 32 } }}>Good to see you</Typography><Typography color="text.secondary" sx={{ mt: .75 }}>Manage your store’s tracking and integrations from one place.</Typography></Box>
-        <Button variant="contained" onClick={() => navigate('/analytics')} sx={{ flexShrink: 0 }}>View analytics</Button>
-      </Box>
+    <PageLayout
+      title="Overview"
+      subtitle={shop.data?.shop?.name}
+      actions={<>
+        <PeriodToggle<Days> ariaLabel="Overview period" value={days} onChange={setDays} options={[{ value: 7, label: '7 days' }, { value: 30, label: '30 days' }, { value: 90, label: '90 days' }]} />
+        <Button variant="contained" onClick={() => navigate('/analytics')}>View analytics</Button>
+      </>}
+    >
+      {overview.error && <Alert severity="error" sx={{ mb: 2 }}>{overview.error.message}</Alert>}
 
-      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' }, gap: 1.5, mb: 3 }}>
-        <Box sx={{ bgcolor: '#fff', border: '1px solid', borderColor: 'divider', borderRadius: 1, p: 2.5, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}><Box><Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700, letterSpacing: '.04em' }}>TRACKING PIXEL</Typography><Typography variant="h5" sx={{ mt: .5, fontSize: 23 }}>{data?.shop?.pixel_enabled ? 'Active' : 'Inactive'}</Typography></Box><Chip size="small" color={data?.shop?.pixel_enabled ? 'success' : 'default'} label={data?.shop?.pixel_enabled ? 'Collecting events' : 'Action needed'} /></Box>
-        <Box sx={{ bgcolor: '#fff', border: '1px solid', borderColor: 'divider', borderRadius: 1, p: 2.5, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}><Box><Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700, letterSpacing: '.04em' }}>CONNECTED PLATFORMS</Typography><Typography variant="h5" sx={{ mt: .5, fontSize: 23 }}>{connectedCount}<Typography component="span" color="text.secondary" sx={{ fontSize: 15, fontWeight: 500 }}> / {PLATFORMS.length} platforms</Typography></Typography></Box><Box sx={{ display: 'flex' }}>{PLATFORMS.slice(0, 4).map((p) => <Box key={p.key} sx={{ width: 30, height: 30, ml: -0.5, borderRadius: '50%', border: '2px solid white', bgcolor: p.bg, color: p.color, display: 'grid', placeItems: 'center', fontSize: 11, fontWeight: 800 }}>{p.initial}</Box>)}</Box></Box>
-      </Box>
-
-      <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 1.5 }}><Box><Typography variant="h6">Tracking pixel</Typography><Typography variant="body2" color="text.secondary">Control event collection for your Shopify store.</Typography></Box></Box>
-      <PixelStatusCard
-        pixelEnabled={Boolean(data?.shop?.pixel_enabled)}
-        pixelId={data?.shop?.shopify_pixel_id}
-      />
-
-      <Box sx={{ display: 'flex', alignItems: 'end', justifyContent: 'space-between', mb: 1.5, mt: 3 }}><Box><Typography variant="h6">Your integrations</Typography><Typography variant="body2" color="text.secondary">Connect platforms to send conversion events.</Typography></Box><Typography variant="caption" color="text.secondary">{connectedCount} connected</Typography></Box>
-      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' }, gap: 2 }}>
-        {PLATFORMS.map((platform) => (
-          <PlatformCard
-            key={platform.key}
-            label={platform.label}
-            initial={platform.initial}
-            color={platform.color}
-            bg={platform.bg}
-            connected={Boolean(integrations[platform.key])}
-            comingSoon={'comingSoon' in platform && platform.comingSoon}
-            onNavigate={() => navigate(platform.route)}
-            onViewEvents={() => navigate(`/analytics/platform/${platform.key}`)}
+      {data && !data.has_data && (
+        <Box sx={{ mb: 2 }}>
+          <EmptyState
+            title={!pixelEnabled ? 'Turn on the web pixel to start tracking' : connectedCount === 0 ? 'Connect your first ad platform' : `No events in the ${rangeLabel}`}
+            description={!pixelEnabled
+              ? 'TrackFlow collects storefront events with a Shopify web pixel. Turn it on below, then health, delivery and purchase metrics appear here.'
+              : connectedCount === 0
+                ? 'Connect Google Ads, Meta or GA4 so TrackFlow can send your store events to them server-side.'
+                : 'Your pixel is on. Metrics appear here as soon as visitors browse your store.'}
+            actionLabel={pixelEnabled && connectedCount === 0 ? 'Connect Google Ads' : undefined}
+            onAction={pixelEnabled && connectedCount === 0 ? () => navigate('/settings/google-ads') : undefined}
           />
-        ))}
+        </Box>
+      )}
+
+      {overview.isLoading && <LoadingState />}
+
+      {data && data.has_data && (
+        <>
+          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: '1.05fr 2fr' }, gap: 2, mb: 2 }}>
+            <HealthScoreCard overview={data} />
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2 }}>
+              <MetricTile label="Events received" value={data.totals.events.toLocaleString()} caption={`From the web pixel, ${rangeLabel}`} series={data.series.events} />
+              <MetricTile
+                label="Delivery rate"
+                value={formatRate(data.totals.delivery_rate)}
+                caption={(['google_ads', 'meta'] as const).filter((k) => data.platforms[k].connected).map((k) => `${platformLabel(k)} ${formatRate(data.platforms[k].delivery_rate)}`).join(' · ') || 'Google Ads and Meta'}
+                series={data.series.delivery_rate}
+                color="#29845a"
+              />
+              <MetricTile label="Purchases tracked" value={data.totals.purchases.toLocaleString()} caption={`Orders seen by the pixel, ${rangeLabel}`} series={data.series.purchases} />
+              <MetricTile label="Failed uploads" value={data.totals.failed.toLocaleString()} caption={failedCaption(data)} series={data.series.failed} color="#e22c38" critical={data.totals.failed > 0} />
+            </Box>
+          </Box>
+          <Typography variant="caption" color="text.secondary" component="p" sx={{ mb: 2, mt: -1 }}>
+            Delivery rate = accepted ÷ eligible uploads to Google Ads and Meta (skipped and pending excluded). GA4 does not report delivery and is not part of the health score.
+          </Typography>
+
+          {data.issues.length > 0 && (
+            <Box sx={{ display: 'grid', gap: 2, mb: 2 }}>
+              {data.issues.slice(0, 3).map((issue) => (
+                <IssueCard key={`${issue.platform}-${issue.code}`} issue={issue} compact context="overview" onResolve={() => issueResolution.resolve({ platform: issue.platform, code: issue.code })} onReport={(note) => issueResolution.report({ platform: issue.platform, code: issue.code }, note)} />
+              ))}
+            </Box>
+          )}
+        </>
+      )}
+
+      <Box sx={{ mb: 2 }}>
+        <PixelStatusCard pixelEnabled={pixelEnabled} pixelId={shop.data?.shop?.shopify_pixel_id} />
       </Box>
-    </Box>
+
+      <PlatformsTable overview={data} integrations={integrations} onNavigate={navigate} />
+      {issueResolution.snackbar}
+    </PageLayout>
   );
+}
+
+/** Issues sent to support are no longer "to review": the merchant has nothing to do. */
+function failedCaption(data: OverviewResponse): string {
+  const toReview = data.issues.filter((i) => !i.support?.reported_at).length;
+  if (toReview > 0) return `${toReview} issue${toReview === 1 ? '' : 's'} to review`;
+  if (data.issues.length > 0) return 'Sent to support';
+  return (data.totals.resolved_failed ?? 0) > 0 ? 'All issues marked resolved' : 'Google Ads and Meta';
 }

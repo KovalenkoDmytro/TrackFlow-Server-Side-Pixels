@@ -15,9 +15,35 @@ return [
         'default_click_window_days' => (int) env('TRACKING_GOOGLE_ADS_DEFAULT_CLICK_WINDOW_DAYS', 30),
         // Events whose age is within this many days of the window edge are not uploaded.
         'safety_margin_days' => (int) env('TRACKING_GOOGLE_ADS_SAFETY_MARGIN_DAYS', 5),
-        // Conversion times are capped at now minus this many seconds (browser clocks can run ahead
-        // of Google's, which rejects future times with LATER_THAN_MAXIMUM_DATE).
-        'future_clamp_seconds' => (int) env('TRACKING_GOOGLE_ADS_FUTURE_CLAMP_SECONDS', 60),
+        // A conversion time later than the server clock (browser clock running ahead; Google rejects
+        // future times with LATER_THAN_MAXIMUM_DATE) is sent as now minus this many seconds.
+        // Past and present times are always sent unchanged.
+        'future_clamp_margin_seconds' => (int) env('TRACKING_GOOGLE_ADS_FUTURE_CLAMP_MARGIN_SECONDS', 1),
+    ],
+
+    // Recipient of "Send to support" reports from issue cards. Defaults to the app author
+    // (Dmytro Kovalenko, the commit author address in this repository).
+    'support_email' => env('SUPPORT_EMAIL', 'dmytrokovalenko.new@gmail.com'),
+
+    // Shown in support emails. Falls back to SENTRY_RELEASE, then the deployed git commit.
+    'app_version' => env('APP_VERSION', env('SENTRY_RELEASE')),
+
+    // Purchases from the public pixel endpoint are checked against the shop's Shopify order
+    // before they reach Google/Meta (needs the read_orders scope). auto: verify when the scope
+    // is granted, otherwise forward as before; enforce: drop purchases that cannot be verified;
+    // off: no verification.
+    'purchase_verification' => [
+        'mode' => env('TRACKING_VERIFY_PURCHASES', 'auto'),
+        'delay_seconds' => (int) env('TRACKING_VERIFY_PURCHASES_DELAY_SECONDS', 15),
+        'retry_delays_seconds' => [60, 180],
+        'max_attempts' => 3,
+        'max_order_age_hours' => 24,
+    ],
+
+    // Throttle for the public /api/conversions endpoint (requests per minute).
+    'conversions_rate_limit' => [
+        'per_ip_per_minute' => (int) env('CONVERSIONS_PER_IP_PER_MINUTE', 300),
+        'per_shop_per_minute' => (int) env('CONVERSIONS_PER_SHOP_PER_MINUTE', 3000),
     ],
 
     'view_item_rate_limit' => [

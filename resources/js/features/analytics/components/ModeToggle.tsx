@@ -1,5 +1,4 @@
-// resources/js/features/analytics/components/ModeToggle.tsx
-import { Button, ButtonGroup } from '@mui/material';
+import { PeriodToggle } from '../../../components/ui/PeriodToggle';
 import type { AnalyticsMode } from '../../../types/api';
 
 interface ModeToggleProps {
@@ -8,20 +7,5 @@ interface ModeToggleProps {
 }
 
 export function ModeToggle({ mode, onChange }: ModeToggleProps) {
-  return (
-    <ButtonGroup size="small" variant="outlined">
-      <Button
-        variant={mode === 'single_day' ? 'contained' : 'outlined'}
-        onClick={() => onChange('single_day')}
-      >
-        Single Day
-      </Button>
-      <Button
-        variant={mode === 'range' ? 'contained' : 'outlined'}
-        onClick={() => onChange('range')}
-      >
-        Date Range
-      </Button>
-    </ButtonGroup>
-  );
+  return <PeriodToggle<AnalyticsMode> ariaLabel="Date selection mode" value={mode} onChange={onChange} options={[{ value: 'single_day', label: 'Single day' }, { value: 'range', label: 'Date range' }]} />;
 }

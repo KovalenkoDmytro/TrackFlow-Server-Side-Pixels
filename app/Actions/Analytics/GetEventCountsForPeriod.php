@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace App\Actions\Analytics;
 
 use App\Enums\TrackingEventType;
-use App\Models\TrackingEvent;
 use App\Models\User;
+use App\Support\Analytics\ShopPeriod;
 use Carbon\CarbonImmutable;
 use Lorisleiva\Actions\Concerns\AsObject;
 
@@ -39,9 +39,7 @@ final class GetEventCountsForPeriod
      */
     public function handle(User $shop, CarbonImmutable $start, CarbonImmutable $end, ?string $platform = null): array
     {
-        $query = TrackingEvent::query()
-            ->where('user_id', '=', $shop->getKey())
-            ->whereBetween('occurred_at', [$start, $end]);
+        $query = ShopPeriod::events($shop, $start, $end);
 
         match ($platform) {
             'google_ads' => $query->whereNotNull('gclid'),
