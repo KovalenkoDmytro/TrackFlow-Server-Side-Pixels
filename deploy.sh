@@ -140,9 +140,10 @@ echo "🏷️ Writing Sentry release marker..."
 bash "$SCRIPT_DIR/scripts/sentry-release.sh" write || true
 echo ""
 
-# Step 5: Clear framework caches
-echo "🧹 Clearing framework caches..."
-$PHP_BIN artisan optimize:clear
+# Step 5: Clear cached bootstrap files while requests are still being served.
+# A full application cache flush competes with live rate-limit and lock writes.
+echo "🧹 Clearing cached bootstrap files..."
+$PHP_BIN artisan optimize:clear --except=cache
 echo ""
 
 # Step 6: Restart application and queue workers

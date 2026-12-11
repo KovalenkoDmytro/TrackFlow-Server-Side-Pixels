@@ -258,7 +258,7 @@ The script will:
 2. Install PHP dependencies (`composer install --no-dev --optimize-autoloader`), then run a **boot smoke test** (`artisan about`). If the app cannot boot the deploy aborts before migrations and worker restarts, so a broken release never replaces the running workers.
 3. Install npm dependencies and build Vite frontend assets
 4. Run database migrations
-5. Clear framework caches
+5. Clear cached bootstrap files with `optimize:clear --except=cache` so live rate-limit counters and scheduler locks survive the deploy
 6. **Auto-detect the environment** (production vs. staging) and reload Octane workers (`octane:reload`, falling back to `supervisorctl restart` of the correct program: `trackflow-octane` for production, `trackflow-stage-octane` for staging)
 7. Restart queue workers (if the program exists in supervisor; skipped for staging if not configured)
 8. **Purge Cloudflare cache** (if configured, optional — see below)
@@ -276,7 +276,7 @@ git pull origin dev-dmytro
 composer install --no-dev --optimize-autoloader
 npm install && npm run build
 /usr/bin/php8.4 artisan migrate --force
-/usr/bin/php8.4 artisan optimize:clear
+/usr/bin/php8.4 artisan optimize:clear --except=cache
 /usr/bin/php8.4 artisan octane:reload || sudo supervisorctl restart 'trackflow-octane:*'
 sudo supervisorctl restart 'trackflow-queue:*'
 sudo supervisorctl restart 'trackflow-scheduler:*'
@@ -289,7 +289,7 @@ git pull origin dev-dmytro
 composer install --no-dev --optimize-autoloader
 npm install && npm run build
 /usr/bin/php8.4 artisan migrate --force
-/usr/bin/php8.4 artisan optimize:clear
+/usr/bin/php8.4 artisan optimize:clear --except=cache
 /usr/bin/php8.4 artisan octane:reload || sudo supervisorctl restart 'trackflow-stage-octane:*'
 sudo supervisorctl restart 'trackflow-stage-scheduler:*'
 # Skip queue restart if not configured for staging
