@@ -99,6 +99,30 @@ it('logs the Google status and reason when the click report fails', function ():
     $this->artisan('google-ads:sync-clicks', ['--integration' => $integration->getKey()])
         ->expectsOutputToContain('click matching failed')
         ->assertFailed();
+
+    Http::assertSentCount(2);
+});
+
+it('retries a timed-out Google Ads click report and saves the clicks', function (): void {
+    $integration = createSyncableGoogleAdsIntegration(User::factory()->create(), ['credentials' => json_encode([
+        'customer_id' => '1234567890',
+        'oauth' => ['client_id' => 'id', 'client_secret' => 'secret', 'refresh_token' => 'token'],
+    ])]);
+    Http::fake([
+        'https://oauth2.googleapis.com/token' => Http::response(['access_token' => 'access']),
+        'https://googleads.googleapis.com/*' => Http::sequence()
+            ->push(['results' => [['customer' => ['timeZone' => 'UTC']]]])
+            ->pushFailedConnection('Operation timed out')
+            ->push(['results' => [['clickView' => ['gclid' => 'RecoveredClick']]]]),
+    ]);
+
+    $this->artisan('google-ads:sync-clicks', ['--integration' => $integration->getKey(), '--days' => 1])
+        ->assertSuccessful();
+
+    $this->assertDatabaseHas('google_ads_clicks', [
+        'platform_integration_id' => $integration->getKey(),
+        'gclid_hash' => hash('sha256', 'RecoveredClick'),
+    ]);
 });
 
 it('matches a click whose gclid has surrounding whitespace', function (): void {

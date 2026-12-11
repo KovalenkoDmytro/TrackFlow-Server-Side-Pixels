@@ -12,6 +12,7 @@ use App\Exceptions\GoogleAds\GoogleAdsAccessRevoked;
 use App\Models\ConversionActionMapping;
 use App\Models\PlatformIntegration;
 use Carbon\CarbonImmutable;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
@@ -519,7 +520,9 @@ final class GoogleAdsClient implements ConversionPlatformContract, ReportsPartia
                 $body['pageToken'] = $pageToken;
             }
             $response = Http::withHeaders($this->buildHeaders($accessToken, $credentials))
-                ->timeout(60)->post("https://googleads.googleapis.com/v24/customers/{$customerId}/googleAds:search", $body);
+                ->timeout(60)
+                ->retry(2, 1000, fn (\Throwable $exception): bool => $exception instanceof ConnectionException, throw: false)
+                ->post("https://googleads.googleapis.com/v24/customers/{$customerId}/googleAds:search", $body);
             if (! $response->successful()) {
                 // Surface status and Google's reason so failures are diagnosable, while
                 // scrubbing anything token-like and bounding the length.
