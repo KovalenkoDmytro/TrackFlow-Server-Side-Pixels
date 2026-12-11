@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services;
 
 use App\Models\User;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\RateLimiter;
 
 final class ViewItemRateLimiter
@@ -28,9 +29,22 @@ final class ViewItemRateLimiter
             return false;
         }
 
-        RateLimiter::hit($ipKey, $config['per_ip_decay_seconds']);
-        RateLimiter::hit($shopKey, $config['per_shop_decay_seconds']);
+        $this->recordHit($ipKey, $config['per_ip_decay_seconds']);
+        $this->recordHit($shopKey, $config['per_shop_decay_seconds']);
 
         return true;
+    }
+
+    private function recordHit(string $key, int $decaySeconds): void
+    {
+        // DatabaseStore initializes the timer and counter before incrementing.
+        // Retry only those inserts, since a later write can fail after the hit was counted.
+        retry(
+            [10, 25],
+            fn () => RateLimiter::hit($key, $decaySeconds),
+            when: fn (\Throwable $exception): bool => $exception instanceof QueryException
+                && ($exception->errorInfo[1] ?? null) === 1213
+                && str_starts_with($exception->getSql(), 'insert ignore into '),
+        );
     }
 }
