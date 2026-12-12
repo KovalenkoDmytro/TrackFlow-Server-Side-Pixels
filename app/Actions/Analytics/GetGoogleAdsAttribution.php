@@ -7,8 +7,8 @@ namespace App\Actions\Analytics;
 use App\Enums\Platform;
 use App\Enums\TrackingEventType;
 use App\Models\PlatformIntegration;
-use App\Models\TrackingEvent;
 use App\Models\User;
+use App\Support\Analytics\ShopPeriod;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 
@@ -20,8 +20,7 @@ final class GetGoogleAdsAttribution
             ->where('platform', Platform::GoogleAds)->where('active', true)->first();
         $credentials = $integration ? json_decode($integration->credentials, true) : [];
         $customerId = str_replace('-', '', $credentials['customer_id'] ?? '');
-        $events = TrackingEvent::query()->where('user_id', $shop->id)
-            ->whereBetween('occurred_at', [$start, $end])
+        $events = ShopPeriod::events($shop, $start, $end)
             ->whereNotNull('gclid')->whereRaw("TRIM(gclid) <> ''");
         $tagged = (clone $events)->selectRaw('event, COUNT(*) as total')->groupBy('event')->pluck('total', 'event');
         $matched = (clone $events)->whereExists(function ($query) use ($integration, $customerId): void {
