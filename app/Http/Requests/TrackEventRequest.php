@@ -6,6 +6,7 @@ namespace App\Http\Requests;
 
 use App\Data\TrackingEventData;
 use App\Enums\TrackingEventType;
+use App\Rules\ValidUtf8;
 use DateTimeImmutable;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Support\Fluent;
@@ -63,7 +64,7 @@ final class TrackEventRequest extends FormRequest
         }
     }
 
-    /** @return array<string, array<int, string>> */
+    /** @return array<string, array<int, mixed>> */
     public function rules(): array
     {
         return [
@@ -73,14 +74,14 @@ final class TrackEventRequest extends FormRequest
             // Null is tolerated for non-monetary events, but a Purchase must carry a real
             // value and currency so it can never be stored/sent as a 0 CAD conversion.
             'value' => ['required_if:event,'.TrackingEventType::Purchase->value, 'nullable', 'numeric', 'min:0', 'max:999999999999999'],
-            'currency' => ['required_if:event,'.TrackingEventType::Purchase->value, 'nullable', 'string', 'size:3'],
-            'transaction_id' => ['sometimes', 'nullable', 'string', 'max:512'],
-            'gclid' => ['sometimes', 'nullable', 'string', 'max:512'],
-            'fbp' => ['sometimes', 'nullable', 'string', 'max:512'],
-            'fbc' => ['sometimes', 'nullable', 'string', 'max:512'],
-            'ttclid' => ['sometimes', 'nullable', 'string', 'max:512'],
-            'ga_client_id' => ['sometimes', 'nullable', 'string', 'max:512'],
-            'idempotency_key' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'currency' => ['required_if:event,'.TrackingEventType::Purchase->value, 'nullable', 'string', new ValidUtf8, 'size:3'],
+            'transaction_id' => ['sometimes', 'nullable', 'string', new ValidUtf8, 'max:512'],
+            'gclid' => ['sometimes', 'nullable', 'string', new ValidUtf8, 'max:512'],
+            'fbp' => ['sometimes', 'nullable', 'string', new ValidUtf8, 'max:512'],
+            'fbc' => ['sometimes', 'nullable', 'string', new ValidUtf8, 'max:512'],
+            'ttclid' => ['sometimes', 'nullable', 'string', new ValidUtf8, 'max:512'],
+            'ga_client_id' => ['sometimes', 'nullable', 'string', new ValidUtf8, 'max:512'],
+            'idempotency_key' => ['sometimes', 'nullable', 'string', new ValidUtf8, 'max:255'],
             'event_source_url' => ['sometimes', 'nullable', 'url:https', 'max:2048'],
             'occurred_at' => [
                 'sometimes',
@@ -138,10 +139,19 @@ final class TrackEventRequest extends FormRequest
             ttclid: $validated['ttclid'] ?? null,
             gaClientId: $validated['ga_client_id'] ?? null,
             ip: $this->ip(),
-            userAgent: $this->userAgent(),
+            // Header bytes are not guaranteed to be UTF-8, and one bad byte makes the queue's
+            // json_encode of the job payload throw. The UA is only enrichment, so scrub it.
+            userAgent: $this->scrubbedUserAgent(),
             idempotencyKey: $validated['idempotency_key'] ?? null,
             occurredAt: $occurredAt,
             eventSourceUrl: $validated['event_source_url'] ?? null,
         );
+    }
+
+    private function scrubbedUserAgent(): ?string
+    {
+        $userAgent = $this->userAgent();
+
+        return $userAgent === null ? null : mb_scrub($userAgent, 'UTF-8');
     }
 }
