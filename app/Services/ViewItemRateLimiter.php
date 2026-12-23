@@ -39,6 +39,8 @@ final class ViewItemRateLimiter
     {
         // DatabaseStore initializes the timer and counter before incrementing.
         // Retry only those inserts, since a later write can fail after the hit was counted.
+        // With the `failover` limiter store (the default) the store retries the database once and then
+        // degrades to array itself, so this only fires when CACHE_LIMITER points straight at the database.
         retry(
             [10, 25],
             fn () => RateLimiter::hit($key, $decaySeconds),

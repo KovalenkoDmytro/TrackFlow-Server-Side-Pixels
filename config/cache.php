@@ -19,6 +19,21 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Rate Limiter Cache Store
+    |--------------------------------------------------------------------------
+    |
+    | The store used by the RateLimiter (the `throttle` middleware). It is kept
+    | separate from the default store so a database deadlock (MySQL 1213) in the
+    | `cache` table fails over to the in-memory array store instead of turning
+    | into a 500 on the public /api/conversions endpoint, whose events are never
+    | retried by the pixel.
+    |
+    */
+
+    'limiter' => env('CACHE_LIMITER', 'failover'),
+
+    /*
+    |--------------------------------------------------------------------------
     | Cache Stores
     |--------------------------------------------------------------------------
     |
@@ -99,7 +114,12 @@ return [
 
         'failover' => [
             'driver' => 'failover',
+            // 'database' is listed twice on purpose: FailoverStore skips to the next store on the
+            // first error, so the repeat gives the database one immediate retry (an isolated MySQL
+            // deadlock, 1213, rolls back and succeeds the second time) before degrading to the
+            // per-process array store, which would lose the hit/timer for the rest of the window.
             'stores' => [
+                'database',
                 'database',
                 'array',
             ],
