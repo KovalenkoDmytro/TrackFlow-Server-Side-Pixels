@@ -59,6 +59,30 @@ php artisan key:generate
 php artisan migrate
 ```
 
+## Analytics for high-volume shops
+
+The overview, event counts, GA4 counts and delivery reports use daily totals by shop.
+The Laravel scheduler runs `analytics:rollup` at five minutes past each hour. It appends
+completed hours to the current day and fills missing days within the retention period.
+Requests read the remaining time directly, including the current hour. Missing days
+remain queryable during backfill, although long ranges can be slow until it finishes.
+
+Run migrations before starting the new workers. On MySQL 8, allow time and disk space
+for the new Google Ads index on `tracking_events`. Reload the application and queue
+workers so late events and retries invalidate the affected day's totals.
+`deploy.sh` runs `php artisan analytics:rollup` automatically for all shops.
+For a manual backfill of a single shop's default overview, replace `123` with its user ID.
+
+```bash
+php artisan analytics:rollup --shop=123 --days=30
+```
+
+Running `php artisan analytics:rollup` without options processes all shops. Completed
+days are skipped. Totals contain only counts. Raw delivery errors and distinct Google Ads
+clicks are queried separately so resolutions and new click reports apply immediately.
+Bulk changes that bypass Eloquent observers must invalidate affected dates with
+`DailyTotals::forgetDays`, as the pruning and customer redaction paths do.
+
 ## Platforms (Phase 0 -- scaffold only)
 
 - Google Ads Enhanced Conversions

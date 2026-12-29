@@ -6,16 +6,14 @@ namespace App\Actions\Analytics;
 
 use App\Enums\TrackingEventType;
 use App\Models\User;
+use App\Support\Analytics\DailyTotals;
 use App\Support\Analytics\ShopPeriod;
 use Carbon\CarbonImmutable;
 use Lorisleiva\Actions\Concerns\AsObject;
 
 /**
- * Queries the tracking_events table for event counts in a given period.
- *
- * A single GROUP BY query retrieves all event counts at once, then the result
- * is zero-filled against all canonical TrackingEventType cases so the consumer
- * always receives exactly 9 rows regardless of whether events occurred.
+ * Count events from the same daily totals as the overview, zero-filled against
+ * all canonical event types. Less common identifier filters still use raw rows.
  *
  * @phpstan-type EventCount array{event: string, label: string, count: int}
  */
@@ -39,23 +37,23 @@ final class GetEventCountsForPeriod
      */
     public function handle(User $shop, CarbonImmutable $start, CarbonImmutable $end, ?string $platform = null): array
     {
-        $query = ShopPeriod::events($shop, $start, $end);
-
-        match ($platform) {
-            'google_ads' => $query->whereNotNull('gclid'),
-            'meta' => $query->where(fn ($q) => $q->whereNotNull('fbp')->orWhereNotNull('fbc')),
-            'tiktok' => $query->whereNotNull('ttclid'),
-            'ga4' => $query->whereNotNull('ga_client_id'),
-            default => null,
-        };
-
-        /** @var array<string, int> $rawCounts */
-        $rawCounts = $query
-            ->selectRaw('event, COUNT(*) as count')
-            ->groupBy('event')
-            ->pluck('count', 'event')
-            ->map(fn (mixed $v): int => (int) $v)
-            ->all();
+        $rawCounts = [];
+        if (in_array($platform, ['google_ads', 'meta', 'tiktok'], true)) {
+            $query = ShopPeriod::events($shop, $start, $end);
+            match ($platform) {
+                'google_ads' => $query->whereNotNull('gclid'),
+                'meta' => $query->where(fn ($q) => $q->whereNotNull('fbp')->orWhereNotNull('fbc')),
+                'tiktok' => $query->whereNotNull('ttclid'),
+            };
+            $rawCounts = $query->selectRaw('event, COUNT(*) as count')->groupBy('event')->pluck('count', 'event')->all();
+        } else {
+            $field = $platform === 'ga4' ? 'ga4' : 'total';
+            foreach (DailyTotals::read($shop, $start, $end, true, []) as $day) {
+                foreach ($day['events'] as $event => $counts) {
+                    $rawCounts[$event] = ($rawCounts[$event] ?? 0) + $counts[$field];
+                }
+            }
+        }
 
         $result = [];
 
@@ -63,7 +61,7 @@ final class GetEventCountsForPeriod
             $result[] = [
                 'event' => $type->value,
                 'label' => $type->label(),
-                'count' => $rawCounts[$type->value] ?? 0,
+                'count' => (int) ($rawCounts[$type->value] ?? 0),
             ];
         }
 

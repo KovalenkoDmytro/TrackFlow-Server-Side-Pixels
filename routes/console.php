@@ -39,3 +39,10 @@ Schedule::command('health:check')
     ->hourly()
     ->withoutOverlapping(30)
     ->appendOutputTo(storage_path('logs/schedule-output.log'));
+
+// Leave the current hour live. This also backfills missing days after deployment.
+Schedule::command('analytics:rollup')
+    ->hourlyAt(5)
+    ->withoutOverlapping(180)
+    ->runInBackground()
+    ->appendOutputTo(storage_path('logs/schedule-output.log'));

@@ -103,6 +103,7 @@ The Laravel scheduler runs periodic tasks defined in `routes/console.php`. Tasks
 - `google-ads:sync-clicks --days=3` — hourly syncing of recent click data
 - `google-ads:sync-clicks --days=90` — daily syncing of 90-day historical data
 - `tracking:prune` — daily cleanup of raw tracking events (keeps 90-day retention)
+- `analytics:rollup` — hourly update of event and delivery totals at five minutes past the hour
 - `shopify:detect-orphaned-shops` — daily detection of disconnected Shopify shops
 
 ### Deploy Production Scheduler
@@ -240,7 +241,7 @@ sudo ss -tlnp | grep 8071
 
 #### Quick Deploy (Recommended)
 
-Use the included `deploy.sh` script to automate the entire process:
+Use the included `deploy.sh` script to automate the entire process. From macOS, `./deploy.sh` connects using the `my-server-cf` SSH alias and runs the server-side script in `~/apps/trackflow` (production). The server deploys the `dev-dmytro` branch, so push commits before deploying. The server-side script can also be run directly:
 
 ```bash
 # Production:
@@ -262,6 +263,7 @@ The script will:
 6. **Auto-detect the environment** (production vs. staging) and reload Octane workers (`octane:reload`, falling back to `supervisorctl restart` of the correct program: `trackflow-octane` for production, `trackflow-stage-octane` for staging)
 7. Restart queue workers (if the program exists in supervisor; skipped for staging if not configured)
 8. **Purge Cloudflare cache** (if configured, optional — see below)
+9. Run `php artisan analytics:rollup` for all shops and wait for completion. This skips completed days. If the command fails, the script exits with an error and the release stays live.
 
 #### Manual Deployment (If Preferred)
 

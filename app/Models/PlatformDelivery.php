@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Observers\AnalyticsObserver;
+use Illuminate\Database\Eloquent\Attributes\ObservedBy;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
@@ -15,6 +17,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * platform_integration_id foreign key enables querying all delivery history for a specific
  * integration without multi-table JOINs through tracking_events.
  */
+#[ObservedBy(AnalyticsObserver::class)]
 final class PlatformDelivery extends Model
 {
     /** Terminal: Google would reject (or did reject) the click as older than the conversion window. */

@@ -41,7 +41,7 @@ export function PlatformAnalyticsPage() {
   const navigate = useNavigate();
   const info = platformInfo(platform);
   const period = usePeriodState(platform);
-  const { data, isFetching, error } = useAnalytics(period.params);
+  const { data, isLoading, error } = useAnalytics(period.params);
   const shop = useShopStatus();
   const issueResolution = useResolveIssue();
 
@@ -88,13 +88,13 @@ export function PlatformAnalyticsPage() {
       actions={<><Button variant="text" size="small" onClick={() => navigate('/analytics')}>All events</Button><Button variant="outlined" onClick={() => navigate(info.settingsRoute)}>Settings</Button></>}
     >
       {error && <Alert severity="error" sx={{ mb: 2 }}>{error.message}</Alert>}
-      <PeriodControls state={period} retentionDays={retentionDays} period={data?.summary?.period ?? null} loading={isFetching} />
+      <PeriodControls state={period} retentionDays={retentionDays} period={data?.summary?.period ?? null} loading={isLoading} />
 
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', lg: 'repeat(4, 1fr)' }, gap: 2, mb: 2 }}>
-        {metrics.map((m) => <MetricTile key={m.label} label={m.label} value={isFetching ? '…' : m.value} caption={'caption' in m ? m.caption : undefined} critical={'critical' in m ? m.critical : false} />)}
+        {metrics.map((m) => <MetricTile key={m.label} label={m.label} value={isLoading ? '…' : m.value} caption={'caption' in m ? m.caption : undefined} critical={'critical' in m ? m.critical : false} />)}
       </Box>
 
-      {!isFetching && issues.length > 0 && (
+      {!isLoading && issues.length > 0 && (
         <Box sx={{ display: 'grid', gap: 2, mb: 2 }}>
           {issues.map((issue) => <IssueCard key={`${issue.platform}-${issue.code}`} issue={issue} context="platform" onResolve={() => issueResolution.resolve({ platform: issue.platform, code: issue.code })} onReport={(note) => issueResolution.report({ platform: issue.platform, code: issue.code }, note)} />)}
         </Box>
@@ -109,7 +109,7 @@ export function PlatformAnalyticsPage() {
           <PlatformDeliveryTable
             stats={delivery?.delivery_stats ?? []}
             totals={totals}
-            loading={isFetching}
+            loading={isLoading}
             platformLabel={info.label}
             integration={delivery?.integration}
             showOtherAccount={platform === 'google_ads'}
@@ -124,7 +124,7 @@ export function PlatformAnalyticsPage() {
             <Typography variant="h6" component="h2">Click matching</Typography>
             <Typography variant="body2" color="text.secondary">Storefront events whose click ID was found in the connected account's click report</Typography>
           </Box>
-          <GoogleAdsAttributionTable summary={counts} loading={isFetching} />
+          <GoogleAdsAttributionTable summary={counts} loading={isLoading} />
         </Card>
       )}
 
@@ -134,7 +134,7 @@ export function PlatformAnalyticsPage() {
             <Typography variant="h6" component="h2">Events by type</Typography>
             <Typography variant="body2" color="text.secondary">Events that carry a GA4 client ID</Typography>
           </Box>
-          <EventCountsTable counts={counts?.counts ?? []} total={counts?.total ?? 0} loading={isFetching} />
+          <EventCountsTable counts={counts?.counts ?? []} total={counts?.total ?? 0} loading={isLoading} />
         </Card>
       )}
 

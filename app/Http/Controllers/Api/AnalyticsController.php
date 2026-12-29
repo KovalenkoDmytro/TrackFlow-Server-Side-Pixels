@@ -110,7 +110,7 @@ final class AnalyticsController extends Controller
                         $deliveryStats,
                     ),
                     'totals' => [...$totals, 'delivery_rate' => DeliveryRate::forStat($totals)],
-                    'issues' => app(GetDeliveryIssuesForPeriod::class)->handle($shop, $start, $end, [$platform]),
+                    'issues' => $totals['failed'] === 0 ? [] : app(GetDeliveryIssuesForPeriod::class)->handle($shop, $start, $end, [$platform]),
                     'integration' => [
                         'active' => $integration?->active === true,
                         'active_mappings' => (int) ($integration->active_mappings_count ?? 0),

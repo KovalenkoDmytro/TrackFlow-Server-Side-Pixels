@@ -7,6 +7,8 @@ namespace App\Actions\Gdpr;
 use App\Models\PlatformDelivery;
 use App\Models\TrackingEvent;
 use App\Models\User;
+use App\Support\Analytics\DailyTotals;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Lorisleiva\Actions\Concerns\AsJob;
 use Lorisleiva\Actions\Concerns\AsObject;
@@ -40,8 +42,16 @@ final class RedactCustomerData
             $ids = $query->pluck('id')->all();
             $count = 0;
             foreach (array_chunk($ids, 500) as $chunk) {
-                $count += TrackingEvent::query()->whereIn('id', $chunk)->update(array_fill_keys(self::PERSONAL_COLUMNS, null));
-                PlatformDelivery::query()->whereIn('tracking_event_id', $chunk)->update(['response_body' => null]);
+                $count += DB::transaction(function () use ($chunk, $shopId): int {
+                    $events = TrackingEvent::query()->whereIn('id', $chunk);
+                    $updated = $events->update(array_fill_keys(self::PERSONAL_COLUMNS, null));
+                    PlatformDelivery::query()->whereIn('tracking_event_id', $chunk)->update(['response_body' => null]);
+                    // Bulk updates clear the GA4 identifier without model events.
+                    $days = $events->selectRaw('DISTINCT DATE(occurred_at) as day')->pluck('day')->all();
+                    DailyTotals::forgetDays($shopId, $days);
+
+                    return $updated;
+                });
             }
         }
 

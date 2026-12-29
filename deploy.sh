@@ -6,8 +6,7 @@ set -e
 #
 # This script automates the deployment process for the staging environment.
 # It pulls the latest code, installs dependencies, builds assets, runs
-# migrations, clears caches, and finally purges the Cloudflare cache to
-# ensure fresh content is served.
+# migrations, clears caches, and updates analytics totals for all shops.
 #
 # Usage:
 #   ./deploy.sh
@@ -17,7 +16,8 @@ set -e
 # and aborts before migrations/restarts if the app cannot boot.
 #
 # Prerequisites:
-#   - Run this script on the staging server via SSH
+#   - On macOS, SSH alias my-server-cf must point to the deployment server
+#   - On the server, run from the deployment checkout
 #   - Environment variables must be set (see README_OCTANE_DEPLOYMENT.md):
 #     * CLOUDFLARE_ZONE_ID
 #     * CLOUDFLARE_API_TOKEN
@@ -26,6 +26,17 @@ set -e
 #   - Supervisor configured for trackflow-octane and trackflow-queue
 #
 ##############################################################################
+
+# From a Mac, run the server's script in its own checkout. The remote script
+# remains responsible for all preflight checks and deployment operations.
+if [[ "$(uname -s)" == "Darwin" && "${DEPLOY_PREFLIGHT_ONLY:-}" != "1" ]]; then
+    echo "🔌 Connecting to my-server-cf (~/apps/trackflow)..."
+    ssh_options=()
+    if [[ -t 0 && -t 1 ]]; then
+        ssh_options=(-t)
+    fi
+    exec ssh "${ssh_options[@]}" my-server-cf 'cd "$HOME/apps/trackflow" && exec bash ./deploy.sh'
+fi
 
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo "🚀 TrackFlow Staging Deployment"
@@ -102,6 +113,33 @@ if [[ "${DEPLOY_PREFLIGHT_ONLY:-}" == "1" ]]; then
 fi
 echo ""
 
+# Validate the deployment target and PHP before changing code or dependencies.
+case "$(basename "$SCRIPT_DIR")" in
+    trackflow)
+        DEPLOYMENT_ENV=production
+        OCTANE_PROGRAM=trackflow-octane
+        QUEUE_PROGRAM=trackflow-queue
+        SCHEDULER_PROGRAM=trackflow-scheduler
+        ;;
+    stage-trackflow)
+        DEPLOYMENT_ENV=staging
+        OCTANE_PROGRAM=trackflow-stage-octane
+        QUEUE_PROGRAM=trackflow-stage-queue
+        SCHEDULER_PROGRAM=trackflow-stage-scheduler
+        ;;
+    *)
+        echo "❌ Unrecognized deployment directory: $(basename "$SCRIPT_DIR")" >&2
+        echo "   Run this script on the deployment server; use ./dev.sh locally." >&2
+        exit 1
+        ;;
+esac
+
+if [[ ! -x "$PHP_BIN" ]]; then
+    echo "❌ Required server PHP executable not found: $PHP_BIN" >&2
+    echo "   Run this script on the deployment server; use ./dev.sh locally." >&2
+    exit 1
+fi
+
 # Step 1: Pull latest code
 echo "📥 Pulling latest code from dev-dmytro..."
 git pull origin dev-dmytro
@@ -158,24 +196,6 @@ echo ""
 # octane:reload isn't available/configured (e.g. Octane not installed or
 # process manager not running under Supervisor).
 # Determine supervisor program names based on the script location (stage vs. production)
-case "$(basename "$SCRIPT_DIR")" in
-    trackflow)
-        DEPLOYMENT_ENV=production
-        OCTANE_PROGRAM=trackflow-octane
-        QUEUE_PROGRAM=trackflow-queue
-        SCHEDULER_PROGRAM=trackflow-scheduler
-        ;;
-    stage-trackflow)
-        DEPLOYMENT_ENV=staging
-        OCTANE_PROGRAM=trackflow-stage-octane
-        QUEUE_PROGRAM=trackflow-stage-queue
-        SCHEDULER_PROGRAM=trackflow-stage-scheduler
-        ;;
-    *)
-        echo "❌ Unrecognized deployment directory: $(basename "$SCRIPT_DIR")" >&2
-        exit 1
-        ;;
-esac
 
 echo "🔍 Detected deployment environment: $DEPLOYMENT_ENV"
 echo ""
@@ -229,6 +249,13 @@ if command -v supervisorctl >/dev/null 2>&1; then
         echo "⚠️  Scheduler program '${SCHEDULER_PROGRAM}' not configured in supervisor."
         echo "   Skipping scheduler restart (scheduler may not be installed yet)."
     else
+        sudo supervisorctl restart "${SCHEDULER_PROGRAM}:*"
+    fi
+else
+    echo "⚠️  supervisorctl not available — scheduler was NOT restarted."
+fi
+echo ""
+
 # Step 6b: Sentry release + deploy. Token comes from .env (SENTRY_AUTH_TOKEN).
 # A failure is reported loudly but does not abort: the app is already live.
 echo "🛰️ Recording Sentry release..."
@@ -236,13 +263,6 @@ SENTRY_DEPLOY_ENV="${SENTRY_ENVIRONMENT:-$(read_env_value SENTRY_ENVIRONMENT)}"
 SENTRY_DEPLOY_ENV="${SENTRY_DEPLOY_ENV:-$(read_env_value APP_ENV)}"
 bash "$SCRIPT_DIR/scripts/sentry-release.sh" release "${SENTRY_DEPLOY_ENV:-$DEPLOYMENT_ENV}" \
     || echo "❌ Sentry release step failed (see above); deploy itself succeeded."
-echo ""
-
-        sudo supervisorctl restart "${SCHEDULER_PROGRAM}:*"
-    fi
-else
-    echo "⚠️  supervisorctl not available — scheduler was NOT restarted."
-fi
 echo ""
 
 # Step 7: Purge Cloudflare cache
@@ -276,6 +296,14 @@ else
     fi
     echo ""
 fi
+
+# Step 8: Backfill missing analytics after the new workers are running.
+echo "📊 Updating analytics totals for all shops..."
+if ! "$PHP_BIN" artisan analytics:rollup; then
+    echo "❌ Analytics rollup failed. The release is live. See the error above." >&2
+    exit 1
+fi
+echo ""
 
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo "✅ Deployment complete!"

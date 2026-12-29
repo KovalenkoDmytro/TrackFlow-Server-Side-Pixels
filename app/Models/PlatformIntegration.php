@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Models;
 
 use App\Enums\Platform;
+use App\Observers\AnalyticsObserver;
+use Illuminate\Database\Eloquent\Attributes\ObservedBy;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -25,6 +27,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * connected_at is set whenever the merchant saves credentials that pass the connection
  * test (connect or reconnect). It is null for integrations last connected before it existed.
  */
+#[ObservedBy(AnalyticsObserver::class)]
 final class PlatformIntegration extends Model
 {
     protected $fillable = [

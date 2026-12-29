@@ -88,8 +88,7 @@ final class BackfillGoogleAdsConversions extends Command
                     continue;
                 }
 
-                $delivery = PlatformDelivery::query()->create([
-                    'tracking_event_id' => $event->getKey(),
+                $delivery = $event->platformDeliveries()->chaperone('trackingEvent')->create([
                     'platform_integration_id' => $integration->getKey(),
                     'platform' => Platform::GoogleAds->value,
                     'status' => 'queued',

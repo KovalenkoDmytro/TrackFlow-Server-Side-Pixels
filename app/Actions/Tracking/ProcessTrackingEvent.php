@@ -199,10 +199,10 @@ final class ProcessTrackingEvent
 
         // Create delivery record before attempting the API call (reused on retry)
         if ($delivery instanceof PlatformDelivery) {
+            $delivery->setRelation('trackingEvent', $trackingEvent);
             $delivery->update(['status' => 'queued']);
         } else {
-            $delivery = PlatformDelivery::query()->create([
-                'tracking_event_id' => $trackingEvent->getKey(),
+            $delivery = $trackingEvent->platformDeliveries()->chaperone('trackingEvent')->create([
                 'platform_integration_id' => $integration->getKey(),
                 'platform' => $integration->platform->value,
                 'status' => 'queued',

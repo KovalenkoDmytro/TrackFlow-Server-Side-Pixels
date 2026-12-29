@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace App\Console\Commands;
 
 use App\Models\TrackingEvent;
+use App\Support\Analytics\DailyTotals;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\DB;
 
 final class PruneTrackingEvents extends Command
 {
@@ -41,10 +43,22 @@ final class PruneTrackingEvents extends Command
         $deleted = 0;
 
         do {
-            $ids = (clone $query)->limit($chunkSize)->pluck('id');
-            $batch = $ids->isEmpty()
-                ? 0
-                : TrackingEvent::query()->whereKey($ids)->delete();
+            $rows = (clone $query)->limit($chunkSize)->toBase()
+                ->selectRaw('id, user_id, DATE(occurred_at) as day')->get();
+            if ($rows->isEmpty()) {
+                break;
+            }
+
+            // Bulk deletion bypasses model observers. Retention uses created_at,
+            // which can differ from the date used for analytics.
+            $batch = DB::transaction(function () use ($rows): int {
+                $count = TrackingEvent::query()->whereKey($rows->pluck('id'))->delete();
+                foreach ($rows->groupBy('user_id') as $userId => $events) {
+                    DailyTotals::forgetDays($userId, $events->pluck('day')->unique()->values()->all());
+                }
+
+                return $count;
+            });
             $deleted += $batch;
         } while ($batch > 0);
 

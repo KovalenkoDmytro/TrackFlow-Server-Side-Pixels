@@ -7,18 +7,14 @@ namespace App\Actions\Analytics;
 use App\Enums\TrackingEventType;
 use App\Models\PlatformDelivery;
 use App\Models\User;
+use App\Support\Analytics\DailyTotals;
 use App\Support\Analytics\ShopPeriod;
 use Carbon\CarbonImmutable;
 use Lorisleiva\Actions\Concerns\AsObject;
 
 /**
- * Queries platform_deliveries (joined to tracking_events) for Meta Conversions API
- * delivery status, grouped by event type, in a given period.
- *
- * A single GROUP BY query retrieves attempted/delivered/failed/pending counts and the
- * most recent failure message per event type. The result is zero-filled against all
- * canonical TrackingEventType cases so the consumer always receives exactly 9 rows,
- * with "pending" rows always shown even when zero.
+ * Delivery status by platform and event. Daily counts also feed the overview
+ * series. Only the platform pages need to look up the latest error messages.
  *
  * Status mapping:
  *   - delivered                    → delivered
@@ -46,6 +42,8 @@ final class GetPlatformDeliveryStatsForPeriod
 {
     use AsObject;
 
+    public const array ZERO = ['attempted' => 0, 'delivered' => 0, 'failed' => 0, 'pending' => 0, 'other_account' => 0, 'expired' => 0];
+
     /**
      * Return per-event delivery stats for the shop between $start and $end (inclusive),
      * scoped to the given $platform.
@@ -65,85 +63,81 @@ final class GetPlatformDeliveryStatsForPeriod
      */
     public function forPlatforms(User $shop, CarbonImmutable $start, CarbonImmutable $end, array $platforms): array
     {
-        /** @var array<string, array<string, array{attempted: int, delivered: int, failed: int, pending: int, other_account: int, expired: int}>> $rawStats */
-        $rawStats = [];
-
-        $rows = ShopPeriod::deliveries($shop, $start, $end)
-            ->whereIn('platform_deliveries.platform', $platforms)
-            ->selectRaw('platform_deliveries.platform as platform')
-            ->selectRaw('tracking_events.event as event')
-            ->selectRaw('COUNT(*) as attempted')
-            ->selectRaw("SUM(CASE WHEN platform_deliveries.status = 'delivered' THEN 1 ELSE 0 END) as delivered")
-            ->selectRaw("SUM(CASE WHEN platform_deliveries.status IN ('failed', 'partial_failure') THEN 1 ELSE 0 END) as failed")
-            ->selectRaw("SUM(CASE WHEN platform_deliveries.status = 'queued' THEN 1 ELSE 0 END) as pending")
-            ->selectRaw("SUM(CASE WHEN platform_deliveries.status = 'other_account' THEN 1 ELSE 0 END) as other_account")
-            ->selectRaw("SUM(CASE WHEN platform_deliveries.status = 'expired' THEN 1 ELSE 0 END) as expired")
-            ->groupBy('platform_deliveries.platform', 'tracking_events.event')
-            ->toBase()
-            ->get();
-
-        foreach ($rows as $row) {
-            $rawStats[(string) $row->platform][(string) $row->event] = [
-                'attempted' => (int) $row->attempted,
-                'delivered' => (int) $row->delivered,
-                'failed' => (int) $row->failed,
-                'pending' => (int) $row->pending,
-                'other_account' => (int) $row->other_account,
-                'expired' => (int) $row->expired,
-            ];
+        $days = DailyTotals::read($shop, $start, $end, false, $platforms);
+        $summary = $this->summarize($days, $platforms);
+        $stats = $summary['platforms'];
+        if (array_sum(array_column($summary['days'], 'failed')) + array_sum(array_column($summary['days'], 'expired')) === 0) {
+            return $stats;
         }
 
-        $lastErrors = $this->latestErrorsByEvent($shop, $start, $end, $platforms);
+        $errors = $this->latestErrorsByEvent($shop, $start, $end, $platforms);
+        foreach ($stats as $platform => $rows) {
+            foreach ($rows as $i => $row) {
+                $error = $errors[$platform][$row['event']] ?? null;
+                $stats[$platform][$i]['last_error'] = $error['body'] ?? null;
+                $stats[$platform][$i]['last_error_status'] = $error['status'] ?? null;
+            }
+        }
+
+        return $stats;
+    }
+
+    /**
+     * @param  list<string>  $platforms
+     * @return array{days: array<string, array<string, int>>, platforms: array<string, list<PlatformDeliveryStat>>}
+     */
+    public function summarize(array $days, array $platforms): array
+    {
+        $daily = [];
+        $byEvent = [];
+        foreach ($days as $date => $day) {
+            $daily[$date] = self::ZERO;
+            foreach ($day['deliveries'] as $platform => $events) {
+                foreach ($events as $event => $statuses) {
+                    $byEvent[$platform][$event] ??= self::ZERO;
+                    foreach ($statuses as $status => $count) {
+                        $daily[$date]['attempted'] += $count;
+                        $byEvent[$platform][$event]['attempted'] += $count;
+                        $key = match ($status) {
+                            'failed', 'partial_failure' => 'failed',
+                            'queued' => 'pending',
+                            'delivered', 'other_account', 'expired' => $status,
+                            default => null,
+                        };
+                        if ($key !== null) {
+                            $daily[$date][$key] += $count;
+                            $byEvent[$platform][$event][$key] += $count;
+                        }
+                    }
+                }
+            }
+        }
 
         $result = [];
-
         foreach ($platforms as $platform) {
-            $result[$platform] = [];
-
             foreach (TrackingEventType::cases() as $type) {
-                $stats = $rawStats[$platform][$type->value] ?? [
-                    'attempted' => 0,
-                    'delivered' => 0,
-                    'failed' => 0,
-                    'pending' => 0,
-                    'other_account' => 0,
-                    'expired' => 0,
-                ];
-
                 $result[$platform][] = [
                     'event' => $type->value,
                     'label' => $type->label(),
-                    'attempted' => $stats['attempted'],
-                    'delivered' => $stats['delivered'],
-                    'failed' => $stats['failed'],
-                    'pending' => $stats['pending'],
-                    'other_account' => $stats['other_account'],
-                    'expired' => $stats['expired'],
-                    'last_error' => $lastErrors[$platform][$type->value]['body'] ?? null,
-                    'last_error_status' => $lastErrors[$platform][$type->value]['status'] ?? null,
+                    ...($byEvent[$platform][$type->value] ?? self::ZERO),
+                    'last_error' => null,
+                    'last_error_status' => null,
                 ];
             }
         }
 
-        return $result;
+        return ['days' => $daily, 'platforms' => $result];
     }
 
-    /**
-     * Overall attempted vs other_account delivery counts for the period (all event types).
-     *
-     * @return array{attempted: int, other_account: int}
-     */
+    /** @return array{attempted: int, other_account: int} */
     public function otherAccountShare(User $shop, CarbonImmutable $start, CarbonImmutable $end, string $platform): array
     {
-        $row = ShopPeriod::deliveries($shop, $start, $end)
-            ->where('platform_deliveries.platform', '=', $platform)
-            ->selectRaw('COUNT(*) as attempted')
-            ->selectRaw("SUM(CASE WHEN platform_deliveries.status = 'other_account' THEN 1 ELSE 0 END) as other_account")
-            ->first();
+        $days = DailyTotals::read($shop, $start, $end, false, [$platform]);
+        $daily = $this->summarize($days, [$platform])['days'];
 
         return [
-            'attempted' => (int) $row?->getAttribute('attempted'),
-            'other_account' => (int) $row?->getAttribute('other_account'),
+            'attempted' => array_sum(array_column($daily, 'attempted')),
+            'other_account' => array_sum(array_column($daily, 'other_account')),
         ];
     }
 
@@ -158,8 +152,7 @@ final class GetPlatformDeliveryStatsForPeriod
     private function latestErrorsByEvent(User $shop, CarbonImmutable $start, CarbonImmutable $end, array $platforms): array
     {
         // One pass over the period for both kinds: the newest failed and the newest expired id per platform and event.
-        $latest = ShopPeriod::deliveries($shop, $start, $end)
-            ->whereIn('platform_deliveries.platform', $platforms)
+        $latest = ShopPeriod::exceptions($shop, $start, $end, $platforms)
             ->whereIn('platform_deliveries.status', ['failed', 'partial_failure', 'expired'])
             ->whereNotNull('platform_deliveries.response_body')
             ->selectRaw('platform_deliveries.platform as platform')

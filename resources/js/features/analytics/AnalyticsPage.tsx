@@ -13,7 +13,7 @@ import type { AnalyticsResponse } from '../../types/api';
 export function AnalyticsPage() {
   const period = usePeriodState();
   const [view, setView] = useState<'table' | 'chart'>('chart');
-  const { data, isFetching, error } = useAnalytics(period.params);
+  const { data, isLoading, error } = useAnalytics(period.params);
   const summary = (data as AnalyticsResponse | undefined)?.summary;
   const counts = summary?.counts ?? [];
   const total = summary?.total ?? 0;
@@ -22,18 +22,18 @@ export function AnalyticsPage() {
   return (
     <PageLayout title="Analytics" subtitle="Events received from your store's web pixel" backTo="/">
       {error && <Alert severity="error" sx={{ mb: 2 }}>{error.message}</Alert>}
-      <PeriodControls state={period} retentionDays={retentionDays} period={data?.summary?.period ?? null} loading={isFetching} />
+      <PeriodControls state={period} retentionDays={retentionDays} period={data?.summary?.period ?? null} loading={isLoading} />
       <Card sx={{ overflow: 'hidden' }}>
         <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 2, flexWrap: 'wrap', p: 2, pb: 1 }}>
           <Box>
             <Typography variant="h6" component="h2">Events</Typography>
-            <Typography variant="body2" color="text.secondary">{total.toLocaleString()} events in the selected period</Typography>
+            <Typography variant="body2" color="text.secondary">{isLoading ? '…' : total.toLocaleString()} events in the selected period</Typography>
           </Box>
           <PeriodToggle<'chart' | 'table'> ariaLabel="Analytics view" value={view} onChange={setView} options={[{ value: 'chart', label: 'Chart' }, { value: 'table', label: 'Table' }]} />
         </Box>
         {view === 'chart'
-          ? <EventCountsChart counts={counts} total={total} loading={isFetching} />
-          : <EventCountsTable counts={counts} total={total} loading={isFetching} />}
+          ? <EventCountsChart counts={counts} total={total} loading={isLoading} />
+          : <EventCountsTable counts={counts} total={total} loading={isLoading} />}
       </Card>
     </PageLayout>
   );

@@ -188,3 +188,30 @@ describe('unique clicks', function (): void {
         expect(collect($response->json('summary.counts'))->pluck('unique_clicks')->unique()->all())->toBe([0]);
     });
 });
+
+it('counts repeated click reports and events across days once and keeps historical unverified ids', function (): void {
+    $shop = User::factory()->create();
+    $integration = PlatformIntegration::create([
+        'user_id' => $shop->id, 'platform' => Platform::GoogleAds, 'active' => true,
+        'credentials' => json_encode(['customer_id' => '1234567890']),
+    ]);
+    $hash = hash('sha256', 'shared');
+    foreach ([now()->subDay()->startOfDay(), now()->startOfDay()] as $day) {
+        DB::table('google_ads_clicks')->insert([
+            'platform_integration_id' => $integration->id, 'customer_id' => '1234567890',
+            'gclid_hash' => $hash, 'click_date' => $day->toDateString(),
+            'day_start_utc' => $day, 'checked_at' => now(),
+        ]);
+        TrackingEvent::factory()->forUser($shop)->forEvent(TrackingEventType::Purchase)
+            ->occurredAt($day)->create(['gclid' => 'shared', 'gclid_hash' => $hash]);
+    }
+    foreach (['   ', 'unhashed'] as $id) {
+        TrackingEvent::factory()->forUser($shop)->create(['gclid' => $id, 'gclid_hash' => null]);
+    }
+
+    $url = '/api/analytics?platform=google_ads&mode=range&start_date='.now()->subDay()->toDateString().'&end_date='.now()->toDateString();
+    $this->withToken($this->shopifySessionToken($shop))->getJson($url)->assertOk()
+        ->assertJsonPath('summary.total', 2)
+        ->assertJsonPath('summary.unique_clicks_total', 1)
+        ->assertJsonPath('summary.unverified_total', 1);
+});

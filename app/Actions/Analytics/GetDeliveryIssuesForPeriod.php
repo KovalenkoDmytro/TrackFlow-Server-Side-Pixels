@@ -67,11 +67,15 @@ final class GetDeliveryIssuesForPeriod
             ->pluck('platform_deliveries.id')
             ->all();
 
+        if ($ids === []) {
+            return [];
+        }
+
         $rows = PlatformDelivery::query()
             ->join('tracking_events', 'tracking_events.id', '=', 'platform_deliveries.tracking_event_id')
             ->whereIn('platform_deliveries.id', $ids)
             ->orderByDesc('platform_deliveries.id')
-            ->get([
+            ->toBase()->get([
                 'platform_deliveries.platform as platform',
                 'tracking_events.event as event',
                 'platform_deliveries.response_body as response_body',
@@ -82,12 +86,12 @@ final class GetDeliveryIssuesForPeriod
         $groups = [];
 
         foreach ($rows as $row) {
-            $platform = (string) $row->getAttribute('platform');
-            $event = (string) $row->getAttribute('event');
-            $body = $row->getAttribute('response_body');
+            $platform = (string) $row->platform;
+            $event = (string) $row->event;
+            $body = $row->response_body;
             $body = is_string($body) ? $body : null;
             $code = DeliveryErrorCode::fromResponseBody($body, $platform);
-            $lastAt = $row->getAttribute('last_at');
+            $lastAt = $row->last_at;
 
             if ($cutoffs->ignores($platform, $code, $lastAt)) {
                 continue;
@@ -191,8 +195,7 @@ final class GetDeliveryIssuesForPeriod
      */
     private function failedRows(User $shop, CarbonImmutable $start, CarbonImmutable $end, array $platforms): Builder
     {
-        return ShopPeriod::deliveries($shop, $start, $end)
-            ->whereIn('platform_deliveries.platform', $platforms)
+        return ShopPeriod::exceptions($shop, $start, $end, $platforms)
             ->whereIn('platform_deliveries.status', ['failed', 'partial_failure']);
     }
 

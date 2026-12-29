@@ -14,7 +14,7 @@ use Illuminate\Database\Eloquent\Builder;
  * Base queries for a shop's tracking events (and their platform deliveries) that occurred in
  * a period, for the analytics pages.
  *
- * Both force the covering (user_id, occurred_at, event, ga_client_id) index. Without the hint
+ * The main counts force the covering (user_id, occurred_at, event, ga_client_id) index. Without the hint
  * MySQL prefers a ref lookup on any index starting with user_id (e.g. the idempotency key) and
  * then reads every event the shop ever sent from the UUID clustered index, which made
  * /api/overview hit the 30 s limit. With it the range is read from the index alone, and the
@@ -49,6 +49,23 @@ final class ShopPeriod
             ->forceIndex(self::EVENTS_INDEX)
             ->join('platform_deliveries', 'platform_deliveries.tracking_event_id', '=', 'tracking_events.id')
             ->where('tracking_events.user_id', '=', $shop->getKey())
+            ->whereBetween('tracking_events.occurred_at', [$start, $end]);
+    }
+
+    /**
+     * Look up sparse failures/expirations by integration and status, then check
+     * the event by primary key. Forcing the event period index here would turn
+     * every error lookup into a scan of all deliveries in the period.
+     *
+     * @return Builder<PlatformDelivery>
+     */
+    public static function exceptions(User $shop, CarbonInterface $start, CarbonInterface $end, array $platforms): Builder
+    {
+        return PlatformDelivery::query()
+            ->join('tracking_events', 'tracking_events.id', '=', 'platform_deliveries.tracking_event_id')
+            ->whereIn('platform_deliveries.platform_integration_id', $shop->platformIntegrations()->select('id')->whereIn('platform', $platforms))
+            ->whereIn('platform_deliveries.platform', $platforms)
+            ->where('tracking_events.user_id', $shop->getKey())
             ->whereBetween('tracking_events.occurred_at', [$start, $end]);
     }
 }

@@ -7,10 +7,10 @@ namespace App\Actions\Analytics;
 use App\Enums\Platform;
 use App\Models\TrackingEvent;
 use App\Models\User;
+use App\Support\Analytics\DailyTotals;
 use App\Support\Analytics\DeliveryRate;
 use App\Support\Analytics\FailureCutoffs;
 use App\Support\Analytics\HealthScore;
-use App\Support\Analytics\ShopPeriod;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Carbon;
 use Lorisleiva\Actions\Concerns\AsObject;
@@ -29,7 +29,7 @@ final class GetTrackingOverview
 {
     use AsObject;
 
-    private const array DELIVERY_PLATFORMS = [Platform::GoogleAds->value, Platform::Meta->value];
+    private const array DELIVERY_PLATFORMS = HealthScore::SCORED_PLATFORMS;
 
     public function __construct(
         private readonly GetPlatformDeliveryStatsForPeriod $deliveryStats,
@@ -53,57 +53,34 @@ final class GetTrackingOverview
             $dates[] = $day->toDateString();
         }
 
-        $eventsByDay = ShopPeriod::events($shop, $start, $end)
-            ->selectRaw('DATE(occurred_at) as day')
-            ->selectRaw('COUNT(*) as total')
-            ->selectRaw("SUM(CASE WHEN event = 'purchase' THEN 1 ELSE 0 END) as purchases")
-            ->selectRaw('SUM(CASE WHEN ga_client_id IS NOT NULL THEN 1 ELSE 0 END) as ga4')
-            ->groupByRaw('DATE(occurred_at)')
-            ->get()
-            ->keyBy(fn ($row): string => substr((string) $row->getAttribute('day'), 0, 10));
-
-        $deliveriesByDay = ShopPeriod::deliveries($shop, $start, $end)
-            ->whereIn('platform_deliveries.platform', self::DELIVERY_PLATFORMS)
-            ->selectRaw('DATE(tracking_events.occurred_at) as day')
-            ->selectRaw('COUNT(*) as attempted')
-            ->selectRaw("SUM(CASE WHEN platform_deliveries.status = 'delivered' THEN 1 ELSE 0 END) as delivered")
-            ->selectRaw("SUM(CASE WHEN platform_deliveries.status IN ('failed', 'partial_failure') THEN 1 ELSE 0 END) as failed")
-            ->selectRaw("SUM(CASE WHEN platform_deliveries.status = 'queued' THEN 1 ELSE 0 END) as pending")
-            ->selectRaw("SUM(CASE WHEN platform_deliveries.status = 'other_account' THEN 1 ELSE 0 END) as other_account")
-            ->selectRaw("SUM(CASE WHEN platform_deliveries.status = 'expired' THEN 1 ELSE 0 END) as expired")
-            ->groupByRaw('DATE(tracking_events.occurred_at)')
-            ->get()
-            ->keyBy(fn ($row): string => substr((string) $row->getAttribute('day'), 0, 10));
-
+        $days = DailyTotals::read($shop, $start, $end, true, self::DELIVERY_PLATFORMS);
+        $delivery = $this->deliveryStats->summarize($days, self::DELIVERY_PLATFORMS);
+        $statsByPlatform = $delivery['platforms'];
+        $ga4 = 0;
         $series = ['dates' => $dates, 'events' => [], 'purchases' => [], 'failed' => [], 'delivery_rate' => []];
         foreach ($dates as $date) {
-            $e = $eventsByDay->get($date);
-            $d = $deliveriesByDay->get($date);
-            $series['events'][] = (int) ($e?->getAttribute('total') ?? 0);
-            $series['purchases'][] = (int) ($e?->getAttribute('purchases') ?? 0);
-            $series['failed'][] = (int) ($d?->getAttribute('failed') ?? 0);
-            $series['delivery_rate'][] = $d === null ? null : DeliveryRate::percent(
-                (int) $d->getAttribute('delivered'),
-                (int) $d->getAttribute('attempted'),
-                (int) $d->getAttribute('other_account'),
-                (int) $d->getAttribute('expired'),
-                (int) $d->getAttribute('pending'),
-            );
+            $events = $days[$date]['events'] ?? [];
+            $stats = $delivery['days'][$date] ?? GetPlatformDeliveryStatsForPeriod::ZERO;
+            $series['events'][] = array_sum(array_column($events, 'total'));
+            $series['purchases'][] = $events['purchase']['total'] ?? 0;
+            $series['failed'][] = $stats['failed'];
+            $series['delivery_rate'][] = DeliveryRate::forStat($stats);
+            $ga4 += array_sum(array_column($events, 'ga4'));
         }
 
-        $cutoffs = FailureCutoffs::forShop($shop);
-        $ignored = $this->deliveryIssues->ignoredFailures($shop, $start, $end, self::DELIVERY_PLATFORMS, $cutoffs);
+        $failing = array_values(array_filter(self::DELIVERY_PLATFORMS,
+            fn (string $platform): bool => array_sum(array_column($statsByPlatform[$platform], 'failed')) > 0));
+        $cutoffs = $failing === [] ? null : FailureCutoffs::forShop($shop);
+        $ignored = $cutoffs === null ? [] : $this->deliveryIssues->ignoredFailures($shop, $start, $end, $failing, $cutoffs);
 
         $platforms = [];
         $scoredStats = [];
-        $sum = ['attempted' => 0, 'delivered' => 0, 'failed' => 0, 'pending' => 0, 'other_account' => 0, 'expired' => 0];
+        $sum = GetPlatformDeliveryStatsForPeriod::ZERO;
         $resolvedFailedTotal = 0;
-
-        $statsByPlatform = $this->deliveryStats->forPlatforms($shop, $start, $end, self::DELIVERY_PLATFORMS);
 
         foreach (self::DELIVERY_PLATFORMS as $platform) {
             $stats = $statsByPlatform[$platform];
-            $totals = ['attempted' => 0, 'delivered' => 0, 'failed' => 0, 'pending' => 0, 'other_account' => 0, 'expired' => 0];
+            $totals = GetPlatformDeliveryStatsForPeriod::ZERO;
             foreach ($stats as $stat) {
                 foreach (array_keys($totals) as $key) {
                     $totals[$key] += (int) $stat[$key];
@@ -131,8 +108,7 @@ final class GetTrackingOverview
 
         $platforms[Platform::GoogleAnalytics4->value] = [
             'connected' => in_array(Platform::GoogleAnalytics4->value, $connected, true),
-            // Counted by the daily query above (same events, no second scan).
-            'events' => (int) $eventsByDay->sum(fn ($row): int => (int) $row->getAttribute('ga4')),
+            'events' => $ga4,
         ];
         $platforms[Platform::TikTok->value] = ['connected' => false, 'coming_soon' => true];
 
@@ -159,7 +135,7 @@ final class GetTrackingOverview
             'series' => $series,
             'platforms' => $platforms,
             'health' => HealthScore::calculate($pixelEnabled, $totalEvents > 0, $hasRecentEvents, $scoredStats),
-            'issues' => $this->deliveryIssues->handle($shop, $start, $end, self::DELIVERY_PLATFORMS, $cutoffs),
+            'issues' => $this->deliveryIssues->handle($shop, $start, $end, $failing, $cutoffs),
         ];
     }
 

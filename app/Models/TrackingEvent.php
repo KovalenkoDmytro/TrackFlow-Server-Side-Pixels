@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Observers\AnalyticsObserver;
 use Database\Factories\TrackingEventFactory;
+use Illuminate\Database\Eloquent\Attributes\ObservedBy;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -20,6 +22,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * time. idempotency_key enforces exactly-once semantics for duplicate webhook deliveries
  * from Shopify (unique on user_id + idempotency_key).
  */
+#[ObservedBy(AnalyticsObserver::class)]
 final class TrackingEvent extends Model
 {
     /** @use HasFactory<TrackingEventFactory> */
